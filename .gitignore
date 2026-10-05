@@ -1,3 +1,5 @@
 .idea/
 .venv/
 src/automation/__pycache__/browser_automation.cpython-312.pyc
+__pycache__/
+proxies.csv
