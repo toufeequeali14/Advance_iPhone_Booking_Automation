@@ -66,86 +66,12 @@ BASE_CONFIG = UserTaskConfig(
 )
 
 
-# ===== INTERACTIVE MENUS =====
-
-def prompt_phone_selection() -> str:
-    """Prompts the user in terminal to select which phone model to buy."""
-    print("\n" + "=" * 50)
-    print("📱 APPLE CHECKOUT AUTOMATION - PRODUCT SELECTION")
-    print("=" * 50)
-
-    available_products = list(PRODUCT_REGISTRY.keys())
-
-    for idx, key in enumerate(available_products, 1):
-        name = PRODUCT_REGISTRY[key]["name"]
-        print(f" [{idx}] {name} ({key})")
-
-    print("=" * 50)
-
-    while True:
-        choice = input(f"Select product [1-{len(available_products)}] (default: 1 for iPhone Duo): ").strip()
-
-        if not choice:
-            selected_key = "iphoneduo" if "iphoneduo" in available_products else available_products[0]
-            print(f"▶ Defaulting to: {PRODUCT_REGISTRY[selected_key]['name']}")
-            return selected_key
-
-        if choice.isdigit():
-            idx = int(choice) - 1
-            if 0 <= idx < len(available_products):
-                selected_key = available_products[idx]
-                print(f"▶ Selected: {PRODUCT_REGISTRY[selected_key]['name']}")
-                return selected_key
-
-        if choice.lower() in available_products:
-            print(f"▶ Selected: {PRODUCT_REGISTRY[choice.lower()]['name']}")
-            return choice.lower()
-
-        print("❌ Invalid selection. Please enter a valid number or product key.")
-
-
-def prompt_task_limit(total_proxies: int) -> int:
-    """Prompts the user for how many concurrent worker tasks/browsers to launch."""
-    print("\n" + "=" * 50)
-    print("⚙️ WORKER CONCURRENCY CONFIGURATION")
-    print("=" * 50)
-    print(f" Total proxies available in file: {total_proxies}")
-    print("=" * 50)
-
-    default_limit = min(5, total_proxies) if total_proxies > 0 else 4
-
-    while True:
-        choice = input(f"How many concurrent requests/browsers to open? (default: {default_limit}): ").strip()
-
-        if not choice:
-            print(f"▶ Running with {default_limit} concurrent workers.")
-            return default_limit
-
-        if choice.isdigit():
-            num = int(choice)
-            if num > 0:
-                if total_proxies > 0 and num > total_proxies:
-                    print(
-                        f"⚠️ Requested {num} workers, but only {total_proxies} proxies exist. Capping workers to {total_proxies}.")
-                    return total_proxies
-                print(f"▶ Running with {num} concurrent workers.")
-                return num
-
-        print("❌ Invalid input. Please enter a positive integer.")
-
-
-# ===== CSV PROXY LOADER =====
+# ===== CSV LOADERS =====
 
 def load_proxies_from_csv(filename: str = "proxies.csv") -> List[ProxyConfig]:
-    """
-    Reads proxies from proxies.csv or proxies.txt.
-    Supports format: host:port:username:password
-    """
+    """Reads proxies from proxies.csv or proxies.txt."""
     proxies = []
-
-    target_file = filename
-    if not os.path.exists(target_file) and os.path.exists("proxies.txt"):
-        target_file = "proxies.txt"
+    target_file = filename if os.path.exists(filename) else "proxies.txt"
 
     if not os.path.exists(target_file):
         logger.warning(f"⚠️ Neither '{filename}' nor 'proxies.txt' found. Running tasks unproxied.")
@@ -156,7 +82,6 @@ def load_proxies_from_csv(filename: str = "proxies.csv") -> List[ProxyConfig]:
         for row in reader:
             if not row:
                 continue
-
             line = row[0].strip()
             if not line or line.startswith("#"):
                 continue
@@ -165,27 +90,222 @@ def load_proxies_from_csv(filename: str = "proxies.csv") -> List[ProxyConfig]:
                 parts = line.split(":")
                 if len(parts) == 4:
                     host, port, user, pwd = parts[0], parts[1], parts[2], parts[3]
-                    server = f"http://{host}:{port}"
-                    proxies.append(ProxyConfig(server=server, username=user, password=pwd))
+                    proxies.append(ProxyConfig(server=f"http://{host}:{port}", username=user, password=pwd))
                 elif len(parts) == 2:
-                    host, port = parts[0], parts[1]
-                    server = f"http://{host}:{port}"
-                    proxies.append(ProxyConfig(server=server))
-                else:
-                    logger.warning(f"⚠️ Unrecognized proxy format in line: '{line}'")
+                    proxies.append(ProxyConfig(server=f"http://{parts[0]}:{parts[1]}"))
             except Exception as e:
                 logger.error(f"❌ Failed to parse proxy line '{line}': {e}")
 
-    logger.info(f"✅ Loaded {len(proxies)} total proxies from '{target_file}'")
+    logger.info(f"✅ Loaded {len(proxies)} proxies from '{target_file}'")
     return proxies
 
 
-# ===== SINGLE TASK WORKER =====
+def load_cards_from_csv(filename: str = "cards.csv") -> List[PaymentCard]:
+    """Reads payment cards from cards.csv or cards.txt."""
+    cards = []
+    target_file = filename if os.path.exists(filename) else "cards.txt"
+
+    if not os.path.exists(target_file):
+        logger.warning(f"⚠️ Neither '{filename}' nor 'cards.txt' found. Using default base card.")
+        return cards
+
+    with open(target_file, "r", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        for row in reader:
+            if not row:
+                continue
+            raw_line = ",".join(row).strip()
+            if not raw_line or raw_line.startswith("#"):
+                continue
+
+            try:
+                parts = raw_line.split(",") if "," in raw_line else raw_line.split(":")
+                if len(parts) >= 3:
+                    card_num = parts[0].strip().replace(" ", "")
+                    exp = parts[1].strip()
+                    cvv = parts[2].strip()
+                    cards.append(PaymentCard(cardNumber=card_num, expiration=exp, cvv=cvv))
+            except Exception as e:
+                logger.error(f"❌ Failed to parse card line '{raw_line}': {e}")
+
+    logger.info(f"✅ Loaded {len(cards)} payment cards from '{target_file}'")
+    return cards
+
+def load_addresses_from_csv(filename: str = "addresses.csv") -> List[ShippingAddress]:
+    """
+    Reads shipping addresses from addresses.csv or addresses.txt.
+    Format per row:
+    firstName,lastName,street,street2,email,mobilePhone,isBusinessAddress
+    """
+    addresses = []
+    target_file = filename if os.path.exists(filename) else "addresses.txt"
+
+    if not os.path.exists(target_file):
+        logger.warning(f"⚠️ Neither '{filename}' nor 'addresses.txt' found. Using default base address.")
+        return addresses
+
+    with open(target_file, "r", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        for row in reader:
+            if not row:
+                continue
+
+            # Ensure row items are flattened into individual column parts
+            if len(row) == 1 and "," in row[0]:
+                parts = [p.strip() for p in row[0].split(",")]
+            else:
+                parts = [p.strip() for p in row]
+
+            if not parts or parts[0].startswith("#"):
+                continue
+
+            try:
+                first_name = parts[0]
+                last_name = parts[1] if len(parts) > 1 else ""
+                street = parts[2] if len(parts) > 2 else ""
+                street2 = parts[3] if len(parts) > 3 else ""
+                email = parts[4] if len(parts) > 4 and parts[4] else f"{first_name.lower()}@example.com"
+                phone = parts[5] if len(parts) > 5 and parts[5] else "91234567"
+                is_biz = parts[6].lower() in ("true", "1", "yes") if len(parts) > 6 else False
+
+                addresses.append(ShippingAddress(
+                    firstName=first_name,
+                    lastName=last_name,
+                    street=street,
+                    street2=street2,
+                    email=email,
+                    mobilePhone=phone,
+                    isBusinessAddress=is_biz
+                ))
+            except Exception as e:
+                logger.error(f"❌ Failed to parse address row '{row}': {e}")
+
+    logger.info(f"✅ Loaded {len(addresses)} shipping addresses from '{target_file}'")
+    return addresses
+
+
+# ===== INTERACTIVE MENUS =====
+
+def prompt_phone_selection() -> str:
+    """Prompts the user in terminal to select which phone model to buy."""
+    print("\n" + "=" * 50)
+    print("📱 APPLE CHECKOUT AUTOMATION - PRODUCT SELECTION")
+    print("=" * 50)
+
+    available_products = list(PRODUCT_REGISTRY.keys())
+    for idx, key in enumerate(available_products, 1):
+        print(f" [{idx}] {PRODUCT_REGISTRY[key]['name']} ({key})")
+
+    print("=" * 50)
+
+    while True:
+        choice = input(f"Select product [1-{len(available_products)}] (default: 1): ").strip()
+        if not choice:
+            selected_key = "iphoneduo" if "iphoneduo" in available_products else available_products[0]
+            print(f"▶ Defaulting to: {PRODUCT_REGISTRY[selected_key]['name']}")
+            return selected_key
+
+        if choice.isdigit() and 1 <= int(choice) <= len(available_products):
+            selected_key = available_products[int(choice) - 1]
+            print(f"▶ Selected: {PRODUCT_REGISTRY[selected_key]['name']}")
+            return selected_key
+
+        if choice.lower() in available_products:
+            print(f"▶ Selected: {PRODUCT_REGISTRY[choice.lower()]['name']}")
+            return choice.lower()
+
+        print("❌ Invalid selection.")
+
+
+def prompt_task_limit(total_proxies: int) -> int:
+    """Prompts the user for how many concurrent worker tasks to launch."""
+    print("\n" + "=" * 50)
+    print("⚙️ WORKER CONCURRENCY CONFIGURATION")
+    print("=" * 50)
+    print(f" Total proxies available in file: {total_proxies}")
+    print("=" * 50)
+
+    default_limit = min(5, total_proxies) if total_proxies > 0 else 4
+
+    while True:
+        choice = input(f"How many concurrent requests/browsers to open? (default: {default_limit}): ").strip()
+        if not choice:
+            print(f"▶ Running with {default_limit} workers.")
+            return default_limit
+
+        if choice.isdigit() and int(choice) > 0:
+            num = int(choice)
+            if total_proxies > 0 and num > total_proxies:
+                print(f"⚠️ Capping workers to {total_proxies} (total proxies available).")
+                return total_proxies
+            print(f"▶ Running with {num} workers.")
+            return num
+
+        print("❌ Invalid input. Enter a positive integer.")
+
+
+def prompt_card_mode(available_cards: List[PaymentCard]) -> List[PaymentCard]:
+    """Prompts the user whether to use 1 card for all tasks or separate cards per task."""
+    print("\n" + "=" * 50)
+    print("💳 PAYMENT CARD CONFIGURATION")
+    print("=" * 50)
+    print(f" Total cards loaded from file: {len(available_cards)}")
+    print(" [1] Single Card - Use 1st card for ALL concurrent tasks")
+    print(" [2] Separate Cards - Assign a UNIQUE card from cards.csv to each task")
+    print("=" * 50)
+
+    if not available_cards:
+        print("▶ No cards in cards.csv. Falling back to default BASE_CONFIG card.")
+        return [BASE_CONFIG.payment]
+
+    while True:
+        choice = input("Select payment mode [1 or 2] (default: 2): ").strip()
+
+        if not choice or choice == "2":
+            print("▶ Mode selected: SEPARATE cards for each task.")
+            return available_cards
+        elif choice == "1":
+            print(
+                f"▶ Mode selected: SINGLE card ({available_cards[0].cardNumber[:4]}...{available_cards[0].cardNumber[-4:]}) for ALL tasks.")
+            return [available_cards[0]]
+
+        print("❌ Invalid choice. Enter 1 or 2.")
+
+
+def prompt_address_mode(available_addresses: List[ShippingAddress]) -> List[ShippingAddress]:
+    """Prompts the user whether to use 1 address for all tasks or separate addresses per task."""
+    print("\n" + "=" * 50)
+    print("📍 SHIPPING ADDRESS CONFIGURATION")
+    print("=" * 50)
+    print(f" Total addresses loaded from file: {len(available_addresses)}")
+    print(" [1] Single Address - Use 1st address for ALL concurrent tasks")
+    print(" [2] Separate Addresses - Assign a UNIQUE address from addresses.csv to each task")
+    print("=" * 50)
+
+    if not available_addresses:
+        print("▶ No addresses in addresses.csv. Falling back to default BASE_CONFIG address.")
+        return [BASE_CONFIG.shipping_address]
+
+    while True:
+        choice = input("Select address mode [1 or 2] (default: 2): ").strip()
+
+        if not choice or choice == "2":
+            print("▶ Mode selected: SEPARATE addresses for each task.")
+            return available_addresses
+        elif choice == "1":
+            print(
+                f"▶ Mode selected: SINGLE address ({available_addresses[0].firstName} {available_addresses[0].lastName}) for ALL tasks.")
+            return [available_addresses[0]]
+
+        print("❌ Invalid choice. Enter 1 or 2.")
+
+
+# ===== WORKER EXECUTION =====
 
 async def run_single_task(browser, task_config: UserTaskConfig) -> Dict[str, Any]:
-    """Executes a single checkout task in an isolated Playwright BrowserContext with its dedicated proxy."""
+    """Executes a single checkout task in an isolated Playwright BrowserContext."""
     task_id = task_config.task_id
-    logger.info(f"▶️️ Launching worker for {task_id}")
+    logger.info(f"▶ Launching worker for {task_id}")
 
     context_kwargs = {
         "viewport": {"width": 1280, "height": 800},
@@ -221,10 +341,14 @@ async def run_single_task(browser, task_config: UserTaskConfig) -> Dict[str, Any
 
 # ===== CONCURRENT MANAGER =====
 
-async def run_concurrent_tasks(target_product: str, num_tasks: int):
-    """Launches 'num_tasks' parallel tasks mapped 1:1 with proxies loaded from CSV/TXT file."""
-    proxy_pool = load_proxies_from_csv("proxies.csv")
-
+async def run_concurrent_tasks(
+        target_product: str,
+        num_tasks: int,
+        proxy_pool: List[ProxyConfig],
+        card_pool: List[PaymentCard],
+        address_pool: List[ShippingAddress]
+):
+    """Launches 'num_tasks' parallel tasks mapped 1:1 with proxies, cards, and addresses."""
     logger.info(f"🚀 Initializing {num_tasks} parallel checkout tasks for '{target_product}'...")
 
     product_info = PRODUCT_REGISTRY[target_product]
@@ -236,18 +360,33 @@ async def run_concurrent_tasks(target_product: str, num_tasks: int):
         config.task_id = f"task_{i:03d}"
         config.target_product = target_product
 
+        # Configure size parameter dynamically
         if product_info.get("has_size"):
             config.phone_config.size = PhoneSize.INCH_6_3
         else:
             config.phone_config.size = None
 
+        # Cycle available colors across tasks
         assigned_color_str = valid_colors[(i - 1) % len(valid_colors)]
         config.phone_config.color = ColorOption(assigned_color_str)
-        config.shipping_address.email = f"john.doe.{i}@example.com"
 
-        # Map proxy from pool 1:1
+        # Assign 1:1 dedicated proxy
         if i <= len(proxy_pool):
             config.proxy = proxy_pool[i - 1]
+
+        # Assign card (either separate card per task or cycle if single/fewer cards)
+        if card_pool:
+            card_index = (i - 1) if len(card_pool) > 1 else 0
+            config.payment = card_pool[card_index % len(card_pool)]
+
+        # Assign address (either separate address per task or cycle if single/fewer addresses)
+        if address_pool:
+            addr_index = (i - 1) if len(address_pool) > 1 else 0
+            assigned_addr = copy.deepcopy(address_pool[addr_index % len(address_pool)])
+            # Unique email fallback if email field is empty in address pool row
+            if not assigned_addr.email:
+                assigned_addr.email = f"john.doe.{i}@example.com"
+            config.shipping_address = assigned_addr
 
         task_configs.append(config)
 
@@ -289,14 +428,26 @@ async def run_concurrent_tasks(target_product: str, num_tasks: int):
 
 
 if __name__ == "__main__":
-    # 1. Select phone model
+    # 1. Select target phone model
     selected_product = prompt_phone_selection()
 
-    # 2. Inspect available proxies in file
+    # 2. Load proxies and prompt for task count
     all_proxies = load_proxies_from_csv("proxies.csv")
-
-    # 3. Prompt user for worker limit (e.g. 5, 10, 20)
     task_count = prompt_task_limit(total_proxies=len(all_proxies))
 
-    # 4. Run exact batch size concurrently
-    asyncio.run(run_concurrent_tasks(target_product=selected_product, num_tasks=task_count))
+    # 3. Load cards and prompt for card assignment mode
+    all_cards = load_cards_from_csv("cards.csv")
+    selected_cards = prompt_card_mode(all_cards)
+
+    # 4. Load addresses and prompt for address assignment mode
+    all_addresses = load_addresses_from_csv("addresses.csv")
+    selected_addresses = prompt_address_mode(all_addresses)
+
+    # 5. Run concurrent workers with mapped proxy, card & address configs
+    asyncio.run(run_concurrent_tasks(
+        target_product=selected_product,
+        num_tasks=task_count,
+        proxy_pool=all_proxies,
+        card_pool=selected_cards,
+        address_pool=selected_addresses
+    ))
