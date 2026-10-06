@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AOS console</title>
+<style>
+:root{--bg:#f6f7f9;--pn:#fff;--ln:#dfe3e8;--tx:#1b2430;--mu:#6b7684;--ac:#1f6feb;--ok:#1a7f4b;--okb:#dcf3e5;--er:#b42318;--erb:#fde4e1;--wr:#8a5a00;--wrb:#fdf0d0;--sf:#eef0f3}
+@media(prefers-color-scheme:dark){:root{--bg:#12161c;--pn:#1a2029;--ln:#2a3340;--tx:#e6eaf0;--mu:#8b97a6;--ac:#5b9dff;--ok:#6fd49c;--okb:#17352a;--er:#ff8d82;--erb:#3d1c1a;--wr:#f0c060;--wrb:#3a2e12;--sf:#222a35}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:13px/1.5 system-ui,sans-serif;display:flex;min-height:100vh}
+nav{width:150px;background:var(--pn);border-right:1px solid var(--ln);padding:14px 8px;flex:none}
+nav h1{font-size:15px;margin:0 8px 14px;font-weight:600}nav a{display:block;padding:7px 10px;border-radius:6px;color:var(--mu);cursor:pointer}
+nav a.on{background:var(--sf);color:var(--tx);font-weight:600}
+main{flex:1;min-width:0;padding:16px 20px}
+.top{display:flex;gap:8px;align-items:center;margin-bottom:14px}.sp{flex:1}
+.b{padding:2px 8px;border-radius:5px;font-size:11px;background:var(--sf);color:var(--mu)}
+.b.ok{background:var(--okb);color:var(--ok)}.b.er{background:var(--erb);color:var(--er)}.b.wr{background:var(--wrb);color:var(--wr)}.b.ac{background:var(--sf);color:var(--ac)}
+button,select,input{font:inherit;color:var(--tx);background:var(--pn);border:1px solid var(--ln);border-radius:6px;padding:5px 9px}
+button{cursor:pointer}button.p{background:var(--ac);color:#fff;border-color:var(--ac)}button.d{color:var(--er)}button:disabled{opacity:.45;cursor:not-allowed}
+.pg{display:none}.pg.on{display:block}
+.g2{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:16px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.card h3{margin:0 0 8px;font-size:12px;color:var(--mu);font-weight:600}
+.seg{display:flex;gap:6px;flex-wrap:wrap}.seg label{border:1px solid var(--ln);border-radius:6px;padding:5px 10px;cursor:pointer}
+.seg input{display:none}.seg label:has(input:checked){border-color:var(--ac);background:var(--sf);color:var(--ac)}
+.note{color:var(--wr);font-size:12px;margin-top:6px}.mu{color:var(--mu)}
+.pf div{display:flex;justify-content:space-between;padding:4px 0}
+table{width:100%;border-collapse:collapse}th{text-align:left;color:var(--mu);font-weight:500;padding:5px 6px;border-bottom:1px solid var(--ln)}td{padding:6px;border-bottom:1px solid var(--ln)}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.imp{display:grid;grid-template-columns:90px auto 1fr;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--ln)}
+.big{display:flex;gap:12px;align-items:center}.big input[type=number]{width:84px;font-size:18px}.big input[type=range]{flex:1;padding:0}
+
+.row{display:grid;align-items:center;border-bottom:1px solid var(--ln);cursor:pointer;padding:2px 0}
+.row.h{cursor:default;align-items:end;padding-bottom:6px}
+.row.h span{font-size:11px;color:var(--mu);text-align:center;padding:0 4px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.row.h span:nth-child(-n+2){text-align:left}
+.row:not(.h):hover{background:var(--sf)}
+.now{font-size:12px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px}
+.now.cur{color:var(--ac);font-weight:600}.now.bad{color:var(--er);font-weight:600}.now.ok{color:var(--ok)}
+.c{position:relative;height:30px;display:flex;align-items:center;justify-content:center}
+.c::before{content:"";position:absolute;left:0;right:0;top:50%;height:2px;margin-top:-1px;background:var(--ln)}
+.c.ok::before{background:var(--ok)}
+.c.cur::before,.c.bad::before{right:50%;background:var(--ok)}
+.c i{position:relative;width:12px;height:12px;border-radius:50%;background:var(--pn);border:2px solid var(--ln)}
+.c.ok i{background:var(--ok);border-color:var(--ok)}
+.c.cur i{width:16px;height:16px;background:var(--ac);border-color:var(--ac);animation:pl 1.4s ease-out infinite}
+.c.bad i{width:16px;height:16px;background:var(--er);border-color:var(--er);box-shadow:0 0 0 5px var(--erb)}
+@keyframes pl{0%{box-shadow:0 0 0 0 var(--ac)}100%{box-shadow:0 0 0 11px transparent}}
+@media(prefers-reduced-motion:reduce){.c.cur i{animation:none;box-shadow:0 0 0 4px var(--sf)}}
+.lg{display:flex;gap:14px;color:var(--mu);font-size:12px;align-items:center}.lg i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px;border:2px solid var(--ln)}
+.lg .o{background:var(--ok);border-color:var(--ok)}.lg .n{background:var(--ac);border-color:var(--ac)}.lg .f{background:var(--er);border-color:var(--er)}
+
+pre{margin:0;font:11.5px/1.65 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto;background:var(--sf);border-left:3px solid var(--ac);padding:8px 10px}
+.l-er{color:var(--er)}.l-wr{color:var(--wr)}.l-ok{color:var(--ok)}
+.gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.gal img{width:100%;height:110px;object-fit:cover;border-radius:6px;background:var(--sf);display:block;margin-bottom:6px}
+a{color:var(--ac)}
+</style></head><body>
+<nav id="nav"><h1>AOS console</h1><a data-p="setup" class="on">Setup</a><a data-p="res">Resources</a><a data-p="run">Run</a><a data-p="logs">Logs</a><a data-p="rep">Reports</a></nav>
+<main>
+<div class="top"><span id="st" class="b">idle</span><span class="sp"></span><span id="cnt"></span></div>
+
+<section class="pg on" id="setup"><div class="g2"><div>
+<div class="card"><h3>Tasks to run</h3><div class="big"><input id="n" type="number" min="1" max="100" value="5"><input id="nr" type="range" min="1" max="100" value="5"><span class="mu">concurrent browsers</span></div></div>
+<div class="card"><h3>Phone</h3><select id="prod" style="min-width:240px"></select></div>
+<div class="card"><h3>Proxy</h3><div class="seg"><label><input type="radio" name="px" value="none">None</label><label><input type="radio" name="px" value="dedicated" checked>One per task</label><label><input type="radio" name="px" value="rotating">Rotating pool</label></div></div>
+<div class="card"><h3>Card</h3><div class="seg"><label><input type="radio" name="cd" value="per_task" checked>Separate card per task</label><label><input type="radio" name="cd" value="single">Single card</label></div><div class="note" id="cdn" hidden>Every task will use the same card. Nothing cancels the other tasks when one succeeds, so duplicate orders are possible.</div></div>
+<div class="card"><h3>Address</h3><div class="seg"><label><input type="radio" name="ad" value="per_task" checked>Separate address per task</label><label><input type="radio" name="ad" value="single">Single address</label></div></div>
+<div class="card"><h3>Runtime</h3><label><input type="checkbox" id="hl"> Headless browsers</label></div>
+</div>
+<div><div class="card pf" id="pf"></div><button class="p" id="go" style="width:100%">Start run</button><button id="halt" style="width:100%;margin-top:6px">Stop all</button><div id="msg" class="note"></div></div></div></section>
+
+<section class="pg" id="res">
+<div class="card"><h3>Import files</h3>
+<div class="mu" style="margin-bottom:6px">Choose any file name. It is saved in the project folder as proxies.csv, cards.csv, or addresses.csv, replacing the current one.</div>
+<div class="imp"><b>Proxies</b><button data-k="proxies">Choose file</button><span class="mu" id="up-proxies"></span></div>
+<div class="imp"><b>Cards</b><button data-k="cards">Choose file</button><span class="mu" id="up-cards"></span></div>
+<div class="imp"><b>Addresses</b><button data-k="addresses">Choose file</button><span class="mu" id="up-addresses"></span></div></div>
+<div class="g2" style="grid-template-columns:repeat(3,1fr)"><div class="card"><h3 id="h-px">Proxies</h3><div id="r-px"></div></div><div class="card"><h3 id="h-cd">Cards (last 4)</h3><div id="r-cd"></div></div><div class="card"><h3 id="h-ad">Addresses</h3><div id="r-ad"></div></div></div></section>
+
+<section class="pg" id="run"><div class="bar" id="sum"></div><div class="card"><table id="rt"></table></div></section>
+
+<section class="pg" id="logs">
+<div class="bar" id="fl"></div>
+<div class="bar"><select id="lv"><option value="">All levels</option><option>ERROR</option><option>WARN</option><option>SUCCESS</option><option>INFO</option></select><input id="q" placeholder="Search log text"><label><input type="checkbox" id="live" checked> Live</label><span class="sp"></span><span class="lg"><span><i class="o"></i>done</span><span><i class="n"></i>now</span><span><i class="f"></i>failed</span><span><i></i>waiting</span></span><button class="d" data-clear="logs">Clear logs</button></div>
+<div class="row h" id="gh"></div><div id="grid"></div>
+<div class="mu" style="margin:6px 0 0">Click a task to open its log.</div>
+<div class="card" style="margin-top:14px"><h3>System log</h3><pre id="sys"></pre></div></section>
+
+<section class="pg" id="rep"><div class="card"><h3>Orders</h3><table id="ord"></table></div><div class="card"><h3>Failures</h3><div class="gal" id="fails"></div></div>
+<div class="card"><h3>Files</h3><div id="files"></div></div>
+<div class="card"><h3>Clear data</h3><div class="bar" style="margin:0"><button class="d" data-clear="logs">Clear logs</button><button class="d" data-clear="pdf">Clear PDFs</button><button class="d" data-clear="screenshots">Clear screenshots</button><button class="d" data-clear="all">Clear everything</button><span class="mu" id="cm"></span></div></div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const j=(u,o)=>fetch(u,o).then(r=>r.json());
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const val=n=>$(`input[name=${n}]:checked`).value;
+let R={cards:[],proxies:[],addresses:[]},T=[],STEPS=[],filter='all',open=null,buf=[],es=null,optErr='';
+
+$$('#nav a').forEach(a=>a.onclick=()=>{$$('#nav a').forEach(x=>x.classList.toggle('on',x==a));$$('.pg').forEach(p=>p.classList.toggle('on',p.id==a.dataset.p))});
+
+function lc(l){return /\[(ERROR|CRITICAL)\]/.test(l)?'l-er':/\[WARN/.test(l)?'l-wr':/\[SUCCESS\]/.test(l)?'l-ok':''}
+function lines(arr){const lv=$('#lv').value,q=$('#q').value.toLowerCase();
+ return arr.filter(l=>(!lv||l.includes('['+lv))&&(!q||l.toLowerCase().includes(q))).map(l=>`<div class="${lc(l)}">${esc(l)}</div>`).join('')}
+
+$('#n').oninput=()=>{$('#nr').value=$('#n').value;preflight()};
+$('#nr').oninput=()=>{$('#n').value=$('#nr').value;preflight()};
+function preflight(){const n=+$('#n').value||0,px=val('px'),cd=val('cd'),ad=val('ad');
+ $('#cdn').hidden=cd!='single';
+ const rows=[['Proxies',px=='none'?0:n,R.proxies.length],['Cards',cd=='single'?1:n,R.cards.length],['Addresses',ad=='single'?1:n,R.addresses.length]];
+ let bad=n<1||!$('#prod').value;
+ $('#pf').innerHTML='<h3>Preflight</h3>'+rows.map(([k,need,have])=>{const ok=have>=need;if(!ok)bad=true;
+  return `<div><span>${k}: need ${need}, have ${have}</span><span class="b ${ok?'ok':'er'}">${ok?'OK':'short '+(need-have)}</span></div>`}).join('');
+ $('#go').disabled=bad||$('#st').dataset.run=='1';
+ if(optErr)$('#msg').textContent=optErr}
+$$('input[name=px],input[name=cd],input[name=ad]').forEach(e=>e.addEventListener('input',preflight));
+
+$('#go').onclick=async()=>{const body={product:$('#prod').value,task_count:+$('#n').value,proxy_mode:val('px'),card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked};
+ const r=await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
+ $('#msg').textContent=r.ok?`Started ${d.name} x ${d.tasks} tasks.`:'Could not start: '+(d.detail||r.status)};
+$('#halt').onclick=async()=>{if(confirm('Stop all tasks?')){await j('/api/stop',{method:'POST'});$('#msg').textContent='Stop signal sent.'}};
+
+async function loadRes(){R=await j('/api/resources');
+ $('#h-px').textContent=`Proxies (${R.proxies.length})`;$('#h-cd').textContent=`Cards, last 4 (${R.cards.length})`;$('#h-ad').textContent=`Addresses (${R.addresses.length})`;
+ $('#r-px').innerHTML=R.proxies.map(x=>`<div>${esc(x)}</div>`).join('')||'<span class="mu">None loaded</span>';
+ $('#r-cd').innerHTML=R.cards.map(x=>`<div>•••• ${esc(x)}</div>`).join('')||'<span class="mu">None loaded</span>';
+ $('#r-ad').innerHTML=R.addresses.map(x=>`<div>${esc(x)}</div>`).join('')||'<span class="mu">None loaded</span>';preflight()}
+
+$$('.imp button').forEach(b=>b.onclick=()=>{const k=b.dataset.k,f=document.createElement('input');f.type='file';f.accept='.csv,.txt,text/plain';
+ f.onchange=async()=>{const file=f.files[0];if(!file)return;
+  if(R[k].length&&!confirm(`Replace the ${R[k].length} ${k} currently loaded with ${file.name}?`))return;
+  const r=await fetch('/api/upload/'+k,{method:'POST',body:file}),d=await r.json();
+  $('#up-'+k).textContent=r.ok?`${file.name} saved as ${d.saved_as} (${d.rows} rows)`:(d.detail||'Upload failed');
+  $('#up-'+k).style.color=r.ok?'var(--ok)':'var(--er)';await loadRes()};f.click()});
+
+$$('[data-clear]').forEach(b=>b.onclick=async()=>{const w=b.dataset.clear;
+ if(!confirm(w=='all'?'Delete all logs, PDFs and screenshots?':`Delete all ${w}?`))return;
+ const r=await fetch('/api/clear/'+w,{method:'POST'}),d=await r.json();
+ $('#cm').textContent=r.ok?`Removed ${d.removed} files.`:d.detail;open=null;buf=[];
+ if(r.ok&&(w=='logs'||w=='all'))$('#sys').innerHTML='';await poll()});
+
+function badge(s){const c={success:'ok',failed:'er',running:'ac',waiting:''}[s];return `<span class="b ${c}">${s}</span>`}
+function now(t){const i=t.cells.findIndex(c=>c=='cur'||c=='bad');
+ if(t.status=='success')return['ok','Completed'];
+ if(t.status=='waiting')return['','Waiting to start'];
+ if(t.status=='failed')return['bad',i>=0?'Failed: '+STEPS[i]:'Failed'];
+ return['cur',i>=0?STEPS[i]:'Starting'] }
+
+function renderTasks(){
+ const c={success:0,running:0,failed:0,waiting:0};T.forEach(t=>c[t.status]++);
+ $('#cnt').innerHTML=`<span class="b ok">Success ${c.success}</span> <span class="b ac">Running ${c.running}</span> <span class="b er">Failed ${c.failed}</span> <span class="b">Waiting ${c.waiting}</span>`;
+ $('#sum').innerHTML=`<span class="b">${T.length} tasks</span>`;
+ $('#rt').innerHTML='<tr><th>Task</th><th>Status</th><th>Now</th><th>Evidence</th></tr>'+T.map(t=>`<tr><td>${t.id}</td><td>${badge(t.status)}</td><td>${esc(now(t)[1])}</td><td>${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">PDF</a> `:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Screenshot</a>`:''}</td></tr>`).join('');
+ $('#fl').innerHTML=[['all','All '+T.length],['success','Success '+c.success],['running','Running '+c.running],['failed','Failed '+c.failed],['waiting','Waiting '+c.waiting]].map(([k,l])=>`<button data-f="${k}" ${filter==k?'class="p"':''}>${l}</button>`).join('');
+ $$('#fl button').forEach(b=>b.onclick=()=>{filter=b.dataset.f;open=null;renderGrid()});
+ renderGrid();renderReports()}
+
+function renderGrid(){
+ const tpl=`64px 190px repeat(${STEPS.length||1},minmax(0,1fr))`;$('#gh').style.gridTemplateColumns=tpl;
+ $('#gh').innerHTML='<span>Task</span><span>Now</span>'+STEPS.map((s,i)=>`<span title="${esc(s)}">${i+1}. ${esc(s)}</span>`).join('');
+ $('#grid').innerHTML=T.filter(t=>filter=='all'||t.status==filter).map(t=>{const [k,l]=now(t);return `<div class="row" style="grid-template-columns:${tpl}" data-id="${t.id}"><b>${t.id.replace('task_','T')}</b><span class="now ${k}" title="${esc(l)}">${esc(l)}</span>${t.cells.map((c,i)=>`<span class="c ${c}" title="${esc(STEPS[i])}"><i></i></span>`).join('')}</div>`+
+  (open==t.id?`<div class="card" style="margin:4px 0"><pre id="lg"></pre><div class="bar" style="margin:8px 0 0">${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">Open PDF</a>`:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Open screenshot</a>`:''}<a href="/api/tasks/${t.id}/logs?lines=5000" target="_blank">Raw log</a></div></div>`:'')}).join('');
+ $$('.row[data-id]').forEach(r=>{r.onclick=r.oncontextmenu=async e=>{e.preventDefault();const id=r.dataset.id;open=open==id?null:id;buf=[];renderGrid();if(open){buf=(await j(`/api/tasks/${id}/logs`)).lines;paint()}}});
+ if(open)paint()}
+function paint(){const p=$('#lg');if(p){p.innerHTML=lines(buf);p.scrollTop=p.scrollHeight}}
+$('#lv').oninput=$('#q').oninput=paint;
+
+function renderReports(){
+ const done=T.filter(t=>t.order);
+ $('#ord').innerHTML='<tr><th>Order</th><th>Task</th><th>PDF</th></tr>'+(done.map(t=>`<tr><td><b>${esc(t.order)}</b></td><td>${t.id}</td><td>${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">${esc(t.pdfs[0])}</a>`:'-'}</td></tr>`).join('')||'<tr><td colspan=3 class="mu">No orders captured yet.</td></tr>');
+ $('#fails').innerHTML=T.filter(t=>t.status=='failed').map(t=>`<div class="card" style="margin:0">${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank"><img src="/files/screenshots/${esc(t.shots[0])}"></a>`:'<img alt="">'}<b>${t.id}</b><div style="color:var(--er);font-size:12px">${esc(t.reason||t.last)}</div></div>`).join('')||'<span class="mu">No failures.</span>'}
+
+async function loadFiles(){const f=await j('/api/files');
+ $('#files').innerHTML=[['pdf','PDF'],['screenshots','Screenshots']].map(([k,l])=>`<div style="margin-bottom:8px"><b>${l}</b> (${f[k].length})<div>${f[k].map(n=>`<a href="/files/${k}/${esc(n)}" target="_blank">${esc(n)}</a>`).join(' &nbsp; ')}</div></div>`).join('')}
+
+async function poll(){try{const d=await j('/api/tasks');T=d.tasks;STEPS=d.steps;
+ const s=$('#st');s.dataset.run=d.running?'1':'0';s.className='b '+(d.running?'ac':'');s.textContent=d.running?'run active':'idle';
+ renderTasks();preflight();loadFiles()}catch(e){}}
+
+function live(){if(es)es.close();es=new EventSource('/api/stream');
+ es.onmessage=e=>{if(!$('#live').checked)return;const m=JSON.parse(e.data);
+  if(m.task==open){buf.push(m.line);if(buf.length>1500)buf.shift();paint()}
+  if(!m.task.startsWith('task_')){const s=$('#sys');s.insertAdjacentHTML('beforeend',`<div class="${lc(m.line)}">${esc(m.line)}</div>`);s.scrollTop=s.scrollHeight}}}
+
+(async()=>{const o=await j('/api/options');optErr=o.error||'';$('#prod').innerHTML=o.products.map(p=>`<option value="${esc(p.key)}">${esc(p.name)}</option>`).join('');
+ const s=await j('/api/system');$('#sys').innerHTML=s.lines.map(l=>`<div class="${lc(l)}">${esc(l)}</div>`).join('');
+ await loadRes();await poll();live();setInterval(poll,2500);setInterval(loadRes,15000)})();
+</script></body></html>

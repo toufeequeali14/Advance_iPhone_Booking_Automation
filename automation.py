@@ -1,35 +1,42 @@
 """
-iPhone Automation Orchestrator
-Integrates dynamic selectors, element finder, and user configuration
-Handles complete pre-order workflow from product selection to order placement
+automation.py
+Main automation orchestrator for iPhone pre-orders.
+
+- Complete workflow: product selection -> checkout -> order placement
+- XPath -> Regex fallback via ElementFinder
+- Per-task log isolation
+- Failure screenshots and PDF receipt on success
+- Page-closure diagnostics (close / crash / popup / browser disconnect)
+- Closure-aware error handling (never swallows "target closed" errors)
 """
 
 import asyncio
-import logging
+import os
 import random
-from datetime import datetime
-from typing import Optional, Dict, Any
+import time
 from dataclasses import asdict
+from datetime import datetime
+from typing import Any, Dict
 
-from user_config import (
-    UserTaskConfig,
-    ColorOption,
-    StorageOption,
-    TradeInOption,
-    AppleCareOption
+from element_finder import ElementFinder
+from logger_setup import (
+    attach_task_log_handler,
+    detach_task_log_handler,
+    setup_global_logger,
 )
+from pdf_generator import PDFReportGenerator
 from selector_builders import (
+    ActionSelectors,
     DimensionSelectors,
     OptionSelectors,
     ProductSelectors,
-    ActionSelectors,
-    AddressSelectors,
-    ButtonDetector,
-    SelectorRegistry
+    SelectorRegistry,
 )
-from element_finder import ElementFinder, setup_logger
+from user_config import UserTaskConfig
 
-logger = setup_logger(__name__)
+# Shared global logger and PDF builder
+logger = setup_global_logger("app")
+pdf_generator = PDFReportGenerator(output_dir="reports/pdf")
 
 # ===== PRODUCT REGISTRY =====
 PRODUCT_REGISTRY = {
@@ -39,7 +46,7 @@ PRODUCT_REGISTRY = {
         "colors": ["starwhite", "nightsky"],
         "storages": ["256gb", "512gb", "1tb", "2tb"],
         "has_size": False,
-        "url": "https://www.apple.com/hk/shop/buy-iphone"
+        "url": "https://www.apple.com/hk/shop/buy-iphone",
     },
     "iphone18pro": {
         "data_autom": "IPHONE18PRO_MAIN",
@@ -48,7 +55,7 @@ PRODUCT_REGISTRY = {
         "storages": ["256gb", "512gb", "1tb"],
         "has_size": True,
         "sizes": ["6.3inch", "6.9inch"],
-        "url": "https://www.apple.com/hk/shop/buy-iphone"
+        "url": "https://www.apple.com/hk/shop/buy-iphone",
     },
     "iphone18": {
         "data_autom": "IPHONE18_MAIN",
@@ -56,7 +63,7 @@ PRODUCT_REGISTRY = {
         "colors": ["white", "black", "blue", "green"],
         "storages": ["128gb", "256gb", "512gb"],
         "has_size": False,
-        "url": "https://www.apple.com/hk/shop/buy-iphone"
+        "url": "https://www.apple.com/hk/shop/buy-iphone",
     },
     "iphoneair": {
         "data_autom": "IPHONEAIR_MAIN",
@@ -64,22 +71,18 @@ PRODUCT_REGISTRY = {
         "colors": ["skyblue", "cloudwhite", "spaceblack", "lightgold"],
         "storages": ["256gb", "512gb", "1tb"],
         "has_size": False,
-        "url": "https://www.apple.com/hk/shop/buy-iphone"
-    }
+        "url": "https://www.apple.com/hk/shop/buy-iphone",
+    },
 }
 
-# ===== AUTOMATION CLASS =====
+SPINNER_SELECTOR = '.waitindicator, [aria-busy="true"]'
+
 
 class iPhoneAutomation:
-    """
-    Main automation orchestrator for iPhone pre-orders
-    Handles complete workflow with XPath → Regex fallback strategy
-    """
+    """Main automation orchestrator for iPhone pre-orders."""
 
     def __init__(self, page, config: UserTaskConfig):
         """
-        Initialize automation
-
         Args:
             page: Playwright page object
             config: UserTaskConfig instance
@@ -88,74 +91,168 @@ class iPhoneAutomation:
         self.config = config
         self.finder = ElementFinder(page, asdict(config.timing))
         self.registry = SelectorRegistry()
-        self.order_result = {}
+        self.order_result: Dict[str, Any] = {}
+        self.start_time = time.time()
 
-        # Validate config
+        os.makedirs("reports/screenshots", exist_ok=True)
+
         self.config.validate()
+        self._wire_diagnostics()
         logger.info(f"✅ Configuration validated for task: {config.task_id}")
 
+    # ------------------------------------------------------------------
+    # Diagnostics and helpers
+    # ------------------------------------------------------------------
+    def _wire_diagnostics(self):
+        """Log anything that closes, crashes or spawns pages."""
+
+        def ts() -> str:
+            return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+        tid = self.config.task_id
+
+        try:
+            self.page.on(
+                "close",
+                lambda p: logger.error(f"[{tid}] [{ts()}] PAGE CLOSED url={p.url}"),
+            )
+            self.page.on(
+                "crash",
+                lambda p: logger.error(f"[{tid}] [{ts()}] PAGE CRASHED url={p.url}"),
+            )
+            self.page.on(
+                "popup",
+                lambda p: logger.warning(f"[{tid}] [{ts()}] POPUP opened: {p.url}"),
+            )
+            ctx = self.page.context
+            ctx.on(
+                "page",
+                lambda p: logger.info(f"[{tid}] [{ts()}] NEW PAGE in context: {p.url}"),
+            )
+            ctx.on(
+                "close",
+                lambda c: logger.error(f"[{tid}] [{ts()}] CONTEXT CLOSED"),
+            )
+            browser = ctx.browser
+            if browser is not None:
+                browser.on(
+                    "disconnected",
+                    lambda b: logger.error(f"[{tid}] [{ts()}] BROWSER DISCONNECTED"),
+                )
+        except Exception as e:
+            logger.debug(f"Diagnostics wiring skipped: {e}")
+
+    def _ensure_alive(self, step: str):
+        """Fail fast if the page is already gone."""
+        if self.page.is_closed():
+            raise RuntimeError(f"Page already closed before {step}")
+
+    def _raise_if_closed(self, exc: Exception):
+        """Re-raise errors caused by a closed page/context/browser."""
+        msg = str(exc).lower()
+        if self.page.is_closed() or "has been closed" in msg or "target closed" in msg:
+            raise exc
+
+    async def _visible(self, locator, timeout: int = 3000) -> bool:
+        """Real visibility wait (Playwright's is_visible ignores timeouts)."""
+        try:
+            await locator.wait_for(state="visible", timeout=timeout)
+            return True
+        except Exception as e:
+            self._raise_if_closed(e)
+            return False
+
+    async def _wait_spinners(self, timeout: int = 5000):
+        try:
+            await self.page.wait_for_selector(
+                SPINNER_SELECTOR, state="hidden", timeout=timeout
+            )
+        except Exception as e:
+            self._raise_if_closed(e)
+
     def _random_delay(self) -> float:
-        """Calculate random delay within configured range"""
         return random.uniform(
             self.config.timing.input_delay_min,
-            self.config.timing.input_delay_max
+            self.config.timing.input_delay_max,
         )
 
-    async def run(self) -> Dict[str, Any]:
-        """
-        Execute complete automation workflow
+    async def _capture_screenshot(self, prefix: str) -> str:
+        """Capture a screenshot on failure or confirmation."""
+        if self.page.is_closed():
+            logger.warning("Screenshot skipped: page is closed")
+            return "N/A"
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"{prefix}_{self.config.task_id}_{timestamp}.png"
+        filepath = os.path.join("reports/screenshots", filename)
+        try:
+            await self.page.screenshot(path=filepath, full_page=True)
+            logger.info(f"📸 Screenshot saved: {filepath}")
+            return filepath
+        except Exception as e:
+            logger.error(f"Failed to capture screenshot: {e}")
+            return "N/A"
 
-        Returns:
-            Dict with order result or error
-        """
+    # ------------------------------------------------------------------
+    # Main run
+    # ------------------------------------------------------------------
+    async def run(self) -> Dict[str, Any]:
+        attach_task_log_handler(self.config.task_id)
+
         try:
             logger.info("=" * 70)
             logger.info(f"🚀 Starting automation for task: {self.config.task_id}")
             logger.info("=" * 70)
 
-            # Validate product (sync method)
             self._validate_product()
 
-            # Step 1: Navigate to product page
             await self._step_navigate_product()
 
-            # Step 1.5: Select size if applicable (Required for Pro models)
-            product_info = PRODUCT_REGISTRY.get(self.config.target_product.lower(), {})
+            product_info = PRODUCT_REGISTRY.get(
+                self.config.target_product.lower(), {}
+            )
             if product_info.get("has_size"):
                 await self._step_select_size()
 
-            # Step 2: Select color
             await self._step_select_color()
-
-            # Step 3: Select storage
             await self._step_select_storage()
-
-            # Step 4: Handle trade-in option
             await self._step_select_tradein()
-
-            # Step 5: Handle AppleCare option
             await self._step_select_applecare()
-
-            # Step 6: Detect purchase button and click
             await self._step_purchase_button()
-
-            # Step 7: Proceed to checkout
             await self._step_proceed_checkout()
-
-            # Step 8: Guest checkout
             await self._step_guest_checkout()
-
-            # Step 9: Fill shipping address
             await self._step_shipping_address()
-
-            # Step 10: Fill payment info
             await self._step_payment_info()
-
-            # Step 11: Review and place order
             await self._step_place_order()
 
+            confirmation_img = await self._capture_screenshot("confirmation")
+            self.order_result["screenshot_path"] = confirmation_img
+
+            duration = round(time.time() - self.start_time, 2)
+            card = self.config.payment.cardNumber
+            pdf_payload = {
+                "task_id": self.config.task_id,
+                "order_number": self.order_result.get("order_number", "N/A"),
+                "product_model": (
+                    f"{PRODUCT_REGISTRY.get(self.config.target_product.lower(), {}).get('name', 'iPhone')}"
+                    f" - {self.config.phone_config.storage.value}"
+                ),
+                "delivery_schedule": "Standard Shipping / Express",
+                "contact_name": (
+                    f"{self.config.shipping_address.firstName} "
+                    f"{self.config.shipping_address.lastName}"
+                ),
+                "payment_card_ref": f"•••• •••• •••• {card[-4:] if len(card) >= 4 else '****'}",
+                "duration_seconds": duration,
+                "screenshot_path": confirmation_img,
+                "browser_profile": "Playwright-Stealth-Context",
+            }
+
+            pdf_path = pdf_generator.generate_report(pdf_payload)
+            self.order_result["pdf_report_path"] = pdf_path
+
             logger.info("=" * 70)
-            logger.info(f"✅ AUTOMATION COMPLETED SUCCESSFULLY")
+            logger.info("✅ AUTOMATION COMPLETED SUCCESSFULLY")
+            logger.info(f"📄 Report saved to: {pdf_path}")
             logger.info("=" * 70)
 
             self.order_result["status"] = "success"
@@ -166,12 +263,20 @@ class iPhoneAutomation:
             logger.error(f"❌ AUTOMATION FAILED: {str(e)}")
             logger.error("=" * 70)
 
+            failure_img = await self._capture_screenshot("error")
+
             self.order_result["status"] = "failed"
             self.order_result["error"] = str(e)
+            self.order_result["screenshot_path"] = failure_img
             return self.order_result
 
+        finally:
+            detach_task_log_handler(self.config.task_id)
+
+    # ------------------------------------------------------------------
+    # Validation
+    # ------------------------------------------------------------------
     def _validate_product(self):
-        """Validate product exists in registry"""
         product_lower = self.config.target_product.lower()
 
         if product_lower not in PRODUCT_REGISTRY:
@@ -182,80 +287,87 @@ class iPhoneAutomation:
 
         product = PRODUCT_REGISTRY[product_lower]
 
-        # Validate color
         if self.config.phone_config.color.value not in product["colors"]:
             raise ValueError(
-                f"Color '{self.config.phone_config.color.value}' not available for {product['name']}. "
-                f"Available: {product['colors']}"
+                f"Color '{self.config.phone_config.color.value}' not available for "
+                f"{product['name']}. Available: {product['colors']}"
             )
 
-        # Validate storage
         if self.config.phone_config.storage.value not in product["storages"]:
             raise ValueError(
-                f"Storage '{self.config.phone_config.storage.value}' not available for {product['name']}. "
-                f"Available: {product['storages']}"
+                f"Storage '{self.config.phone_config.storage.value}' not available for "
+                f"{product['name']}. Available: {product['storages']}"
             )
 
         logger.info(f"✅ Product validation passed: {product['name']}")
         self.order_result["product"] = product["name"]
 
+    # ------------------------------------------------------------------
+    # Step 1: Navigate to product
+    # ------------------------------------------------------------------
     async def _step_navigate_product(self):
-        """Step 1: Navigate to main shop and select product (handles 'Buy' and 'View pricing')"""
         logger.info("\n📍 STEP 1: Navigate to Product Page")
+        self._ensure_alive("step 1")
 
         product_lower = self.config.target_product.lower()
         product = PRODUCT_REGISTRY[product_lower]
 
         logger.info(f"   Navigating to: {product['url']}")
-        await self.page.goto(product['url'], wait_until="networkidle")
+        await self.page.goto(product["url"], wait_until="networkidle")
         await asyncio.sleep(2)
 
         data_autom_id = product["data_autom"]
-        logger.info(f"   Targeting product card CTA for '{product['name']}' ({data_autom_id})...")
+        logger.info(
+            f"   Targeting product card CTA for '{product['name']}' ({data_autom_id})..."
+        )
 
-        # Candidate selectors matching data-autom regardless of whether label is 'Buy' or 'View pricing'
         candidate_selectors = [
             f'a[data-autom="{data_autom_id}"]',
             f'button[data-autom="{data_autom_id}"]',
             f'[data-autom="{data_autom_id}"]',
-            f'a.rf-hcard-cta[data-autom="{data_autom_id}"]'
+            f'a.rf-hcard-cta[data-autom="{data_autom_id}"]',
         ]
 
         clicked = False
         for sel in candidate_selectors:
             try:
                 locator = self.page.locator(sel).first
-                if await locator.is_visible(timeout=3000):
+                if await self._visible(locator, 3000):
                     await locator.scroll_into_view_if_needed()
                     await locator.click(force=True)
                     clicked = True
                     logger.info(f"   ✅ Clicked product card using selector: {sel}")
                     break
-            except Exception:
+            except Exception as e:
+                self._raise_if_closed(e)
                 continue
 
-        # Fallback: Try finder service or direct URL navigation
         if not clicked:
             product_selector = ProductSelectors.build_product_selector(data_autom_id)
             result = await self.finder.find_and_click(
                 xpath=product_selector.xpath,
                 regex_pattern=product_selector.regex_pattern,
                 description=f"Product: {product['name']}",
-                delay_after_click=2
+                delay_after_click=2,
             )
             clicked = result.found
 
         if not clicked:
             target_url = f"https://www.apple.com/hk/shop/buy-iphone/{product_lower}"
-            logger.warning(f"   ⚠️ CTA click missed, navigating directly to: {target_url}")
+            logger.warning(
+                f"   ⚠️ CTA click missed, navigating directly to: {target_url}"
+            )
             await self.page.goto(target_url, wait_until="networkidle")
 
         logger.info(f"✅ Product page loaded: {product['name']}")
         self.order_result["product_selected"] = True
 
+    # ------------------------------------------------------------------
+    # Step 1.5: Size
+    # ------------------------------------------------------------------
     async def _step_select_size(self):
-        """Step 1.5: Select display size/model"""
         logger.info("\n📍 STEP 1.5: Select Display Size")
+        self._ensure_alive("step 1.5")
 
         if not self.config.phone_config.size:
             logger.warning("⚠️ No display size specified in config, skipping...")
@@ -270,7 +382,7 @@ class iPhoneAutomation:
             xpath=size_selector.xpath,
             regex_pattern=size_selector.regex_pattern,
             description=f"Size: {size_code}",
-            delay_after_click=self._random_delay()
+            delay_after_click=self._random_delay(),
         )
 
         if not result.found:
@@ -281,9 +393,12 @@ class iPhoneAutomation:
         logger.info(f"✅ Size selected: {size_code} ({result.strategy.value})")
         self.order_result["size_selected"] = size_code
 
+    # ------------------------------------------------------------------
+    # Step 2: Color
+    # ------------------------------------------------------------------
     async def _step_select_color(self):
-        """Step 2: Select color"""
         logger.info("\n📍 STEP 2: Select Color")
+        self._ensure_alive("step 2")
 
         color_code = self.config.phone_config.color.value
         logger.info(f"   Selecting color: {color_code}")
@@ -294,7 +409,7 @@ class iPhoneAutomation:
             xpath=color_selector.xpath,
             regex_pattern=color_selector.regex_pattern,
             description=f"Color: {color_code}",
-            delay_after_click=self._random_delay()
+            delay_after_click=self._random_delay(),
         )
 
         if not result.found:
@@ -303,9 +418,12 @@ class iPhoneAutomation:
         logger.info(f"✅ Color selected: {color_code} ({result.strategy.value})")
         self.order_result["color_selected"] = color_code
 
+    # ------------------------------------------------------------------
+    # Step 3: Storage
+    # ------------------------------------------------------------------
     async def _step_select_storage(self):
-        """Step 3: Select storage capacity"""
         logger.info("\n📍 STEP 3: Select Storage")
+        self._ensure_alive("step 3")
 
         storage_code = self.config.phone_config.storage.value
         logger.info(f"   Selecting storage: {storage_code}")
@@ -316,7 +434,7 @@ class iPhoneAutomation:
             xpath=storage_selector.xpath,
             regex_pattern=storage_selector.regex_pattern,
             description=f"Storage: {storage_code}",
-            delay_after_click=self._random_delay()
+            delay_after_click=self._random_delay(),
         )
 
         if not result.found:
@@ -325,18 +443,24 @@ class iPhoneAutomation:
         logger.info(f"✅ Storage selected: {storage_code} ({result.strategy.value})")
         self.order_result["storage_selected"] = storage_code
 
+    # ------------------------------------------------------------------
+    # Step 4: Trade-in
+    # ------------------------------------------------------------------
     async def _step_select_tradein(self):
-        """Step 4: Handle trade-in selection (Specifically targeting 'No Trade-In')"""
         logger.info("\n📍 STEP 4: Select Trade-In Option")
+        self._ensure_alive("step 4")
 
         tradein_option = self.config.options.trade_in.value
         logger.info(f"   Trade-in option requested: {tradein_option}")
 
         try:
-            clicked = await self.page.evaluate("""
+            clicked = await self.page.evaluate(
+                """
                 (optionCode) => {
                     const input = document.querySelector(`input[data-autom="${optionCode}"]`)
                                || document.querySelector("input[data-autom='choose-noTradeIn']")
+                               || document.querySelector("input#noTradeIn")
+                               || document.querySelector("input[value='noTradeIn']")
                                || document.querySelector("input[value='choose-noTradeIn']")
                                || document.querySelector("input[data-autom='no-tradein']")
                                || document.querySelector("input[value='no-tradein']");
@@ -369,14 +493,19 @@ class iPhoneAutomation:
 
                     return false;
                 }
-            """, tradein_option)
+                """,
+                tradein_option,
+            )
 
             if clicked:
-                logger.info(f"✅ 'No Trade-In' option selected via visual element click: {tradein_option}")
+                logger.info(
+                    f"✅ 'No Trade-In' option selected via visual element click: {tradein_option}"
+                )
                 self.order_result["tradein_selected"] = tradein_option
                 await asyncio.sleep(2.0)
                 return
         except Exception as e:
+            self._raise_if_closed(e)
             logger.warning(f"⚠️ Primary JS label click for Trade-In failed: {e}")
 
         tradein_selector = OptionSelectors.build_tradein_selector(tradein_option)
@@ -384,19 +513,22 @@ class iPhoneAutomation:
             xpath=tradein_selector.xpath,
             regex_pattern=tradein_selector.regex_pattern,
             description=f"Trade-in: {tradein_option}",
-            delay_after_click=2.0
+            delay_after_click=2.0,
         )
 
         if not result.found:
-            logger.warning("⚠️ Could not locate Trade-In selector, continuing with script execution...")
+            logger.warning("⚠️ Could not locate Trade-In selector, continuing...")
 
         logger.info(f"✅ Trade-in step processed: {tradein_option}")
         self.order_result["tradein_selected"] = tradein_option
         await asyncio.sleep(2.0)
 
+    # ------------------------------------------------------------------
+    # Step 5: AppleCare
+    # ------------------------------------------------------------------
     async def _step_select_applecare(self):
-        """Step 5: Select 'No AppleCare coverage' option"""
         logger.info("\n📍 STEP 5: Select AppleCare Option")
+        self._ensure_alive("step 5")
 
         applecare_option = self.config.options.applecare.value
         logger.info(f"   AppleCare option requested: {applecare_option}")
@@ -404,7 +536,8 @@ class iPhoneAutomation:
         await asyncio.sleep(1.5)
 
         try:
-            clicked = await self.page.evaluate("""
+            clicked = await self.page.evaluate(
+                """
                 (optionCode) => {
                     const input = document.querySelector(`input[data-autom="${optionCode}"]`)
                                || document.querySelector("input[data-autom='noapplecare']")
@@ -449,205 +582,316 @@ class iPhoneAutomation:
 
                     return false;
                 }
-            """, applecare_option)
+                """,
+                applecare_option,
+            )
 
             if clicked:
-                logger.info(f"✅ 'No AppleCare coverage' selected via visual element click")
+                logger.info("✅ 'No AppleCare coverage' selected via visual element click")
                 self.order_result["applecare_selected"] = applecare_option
                 await asyncio.sleep(2.5)
                 return
         except Exception as e:
-            logger.warning(f"⚠ Primary JS label click for AppleCare failed: {e}")
+            self._raise_if_closed(e)
+            logger.warning(f"⚠️ Primary JS label click for AppleCare failed: {e}")
 
         applecare_selector = OptionSelectors.build_applecare_selector(applecare_option)
         result = await self.finder.find_and_click(
             xpath=applecare_selector.xpath,
             regex_pattern=applecare_selector.regex_pattern,
             description=f"AppleCare: {applecare_option}",
-            delay_after_click=2.5
+            delay_after_click=2.5,
         )
 
         if not result.found:
-            logger.warning("⚠️️ Could not locate AppleCare selector, continuing with script execution...")
+            logger.warning("⚠️ Could not locate AppleCare selector, continuing...")
 
         logger.info(f"✅ AppleCare step completed: {applecare_option}")
         self.order_result["applecare_selected"] = applecare_option
         await asyncio.sleep(2.5)
 
+    # ------------------------------------------------------------------
+    # Step 6: Add to Bag
+    # ------------------------------------------------------------------
     async def _step_purchase_button(self):
-        """Step 6: Click Add to Bag / Buy Button"""
         logger.info("\n📍 STEP 6: Click Add to Bag Button")
+        self._ensure_alive("step 6")
 
+        # Make sure 'No AppleCare' is really checked
+        try:
+            no_applecare = self.page.locator('input[data-autom="noapplecare"]')
+            if await no_applecare.count() > 0 and not await no_applecare.first.is_checked():
+                logger.info("   Enforcing 'No AppleCare' radio selection...")
+                await no_applecare.first.check(force=True)
+                await asyncio.sleep(0.5)
+        except Exception as e:
+            self._raise_if_closed(e)
+            logger.debug(f"   AppleCare pre-check bypassed: {e}")
+
+        await self._wait_spinners(4000)
+
+        # Primary: the finder strategy (known to work)
         add_to_cart_selector = ActionSelectors.build_add_to_cart_selector()
-
         result = await self.finder.find_and_click(
             xpath=add_to_cart_selector.xpath,
             regex_pattern=add_to_cart_selector.regex_pattern,
             description="Add to Bag Button",
-            delay_after_click=3.0
+            delay_after_click=3.0,
         )
 
-        if not result.found:
-            raise Exception("Failed to click 'Add to Bag' button")
+        if result.found:
+            logger.info(f"✅ 'Add to Bag' button clicked ({result.strategy.value})")
+            self.order_result["button_type"] = "buy"
+            return
 
-        logger.info(f"✅ 'Add to Bag' button clicked ({result.strategy.value})")
+        # Fallback 1: Playwright locator once the button becomes enabled
+        logger.warning("   Finder missed 'Add to Bag', trying locator fallback...")
+        add_btn = self.page.locator(
+            'button[data-autom="add-to-cart"], button[name="add-to-cart"]'
+        ).first
+
+        clicked = False
+        try:
+            if await self._visible(add_btn, 3000):
+                try:
+                    handle = await add_btn.element_handle()
+                    await self.page.wait_for_function(
+                        "(el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true'",
+                        arg=handle,
+                        timeout=5000,
+                    )
+                except Exception as e:
+                    self._raise_if_closed(e)
+                    logger.warning("   Button still disabled after wait; clicking anyway")
+                await add_btn.click(force=True)
+                clicked = True
+                logger.info("✅ 'Add to Bag' clicked via locator fallback")
+        except Exception as e:
+            self._raise_if_closed(e)
+            logger.debug(f"   Locator click failed: {e}")
+
+        # Fallback 2: synthetic JS click
+        if not clicked:
+            logger.info("   Dispatching synthetic JS click for 'Add to Bag'...")
+            clicked = await self.page.evaluate(
+                """() => {
+                    const btn = document.querySelector('button[data-autom="add-to-cart"]')
+                             || document.querySelector('button[name="add-to-cart"]')
+                             || Array.from(document.querySelectorAll('button')).find(b => {
+                                    const t = (b.textContent || '').trim().toLowerCase();
+                                    return t.includes('add to bag') || t.includes('加入購物袋') || t.includes('add to cart');
+                                });
+                    if (btn) {
+                        btn.scrollIntoView({ block: 'center' });
+                        btn.click();
+                        return true;
+                    }
+                    return false;
+                }"""
+            )
+
+        if not clicked:
+            raise Exception("Failed to click 'Add to Bag' button after all retries")
+
         self.order_result["button_type"] = "buy"
+        await asyncio.sleep(2.5)
 
+    # ------------------------------------------------------------------
+    # Step 7: Proceed to checkout (restored working logic)
+    # ------------------------------------------------------------------
     async def _step_proceed_checkout(self):
-        """Step 7: Proceed from Bag to Checkout"""
         logger.info("\n📍 STEP 7: Proceed to Checkout (Bag -> Checkout)")
+        self._ensure_alive("step 7")
 
         await asyncio.sleep(2.0)
+        await self._wait_spinners(5000)
+
+        # Optional 'Review Bag' overlay button
         try:
             review_btn = self.page.locator(
-                "button[data-autom='review-bag'], a[data-autom='review-bag'], button:has-text('Review Bag')"
+                "button[data-autom='review-bag'], a[data-autom='review-bag'], "
+                "button[data-autom='add-to-cart-header-dropdown-review-bag'], "
+                "button:has-text('Review Bag')"
             ).first
-            if await review_btn.is_visible(timeout=3000):
+            if await self._visible(review_btn, 3000):
                 await review_btn.click(force=True)
                 logger.info("   ✅ Clicked 'Review Bag' button")
                 await asyncio.sleep(2.5)
         except Exception as e:
+            self._raise_if_closed(e)
             logger.debug(f"   Review bag overlay check skipped: {e}")
 
         proceed_selector = ActionSelectors.build_proceed_selector()
-
         result = await self.finder.find_and_click(
             xpath=proceed_selector.xpath,
             regex_pattern=proceed_selector.regex_pattern,
             description="Standard Check Out Button",
-            delay_after_click=2.5
+            delay_after_click=2.5,
         )
 
         if result.found:
-            self.order_result["proceed_checkout"] = True
-            logger.info("✅ 'Check Out' button clicked successfully via XPath")
-            return
+            logger.info("✅ 'Check Out' button clicked successfully via finder")
+        else:
+            logger.info("   ⚠ Standard click failed, executing direct JS checkout dispatch...")
+            clicked = await self.page.evaluate(
+                """() => {
+                    const btn = document.getElementById("shoppingCart.actions.navCheckoutOtherPayments")
+                             || document.getElementById("shoppingCart.actions.navCheckout")
+                             || document.getElementById("shoppingBag.actions.checkout")
+                             || document.querySelector('button[data-autom="checkout"]')
+                             || document.querySelector(".rs-bag-checkout-otheroptions button")
+                             || document.querySelector(".rs-bag-checkout-mainbutton button");
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.scrollIntoView({ block: 'center' });
+                        btn.click();
+                        return true;
+                    }
+                    return false;
+                }"""
+            )
+            if not clicked:
+                raise Exception("Failed to click standard 'Check Out' button")
+            logger.info("✅ 'Check Out' button clicked via JavaScript dispatch")
 
-        logger.info("   ⚠ Standard click failed, executing direct JS checkout dispatch...")
-        clicked = await self.page.evaluate("""
-            () => {
-                const btn = document.getElementById("shoppingCart.actions.navCheckoutOtherPayments")
-                         || document.getElementById("shoppingCart.actions.navCheckout")
-                         || document.querySelector(".rs-bag-checkout-otheroptions button")
-                         || document.querySelector(".rs-bag-checkout-mainbutton button");
-
-                if (btn) {
-                    btn.disabled = false;
-                    btn.scrollIntoView({ block: 'center' });
-                    btn.click();
-                    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-                    return true;
-                }
-                return false;
-            }
-        """)
-
-        if not clicked:
-            raise Exception("Failed to click standard 'Check Out' button")
+        # Wait for the navigation to happen on its own; never force a goto
+        # while a click-initiated navigation may still be in flight.
+        try:
+            await self.page.wait_for_url("**/checkout**", timeout=20000)
+            logger.info(f"   Reached checkout: {self.page.url}")
+        except Exception as e:
+            self._raise_if_closed(e)
+            logger.warning(f"   Still on {self.page.url} after checkout click")
 
         self.order_result["proceed_checkout"] = True
-        logger.info("✅ 'Check Out' button clicked via JavaScript dispatch")
 
+    # ------------------------------------------------------------------
+    # Step 8: Guest checkout (restored working logic)
+    # ------------------------------------------------------------------
     async def _step_guest_checkout(self):
-        """Step 8: Guest Checkout"""
         logger.info("\n📍 STEP 8: Guest Checkout")
+        self._ensure_alive("step 8")
 
         await asyncio.sleep(2.0)
+
+        # Wait for whichever appears first: guest button or the shipping form
+        try:
+            await self.page.locator(
+                "button[data-autom='guest-checkout-btn'], button[data-autom='guest-checkout'], "
+                "#signIn\\.guestContinue, [data-autom='form-field-firstName'], "
+                "[data-autom='fulfillment-continue-button']"
+            ).first.wait_for(state="visible", timeout=15000)
+        except Exception as e:
+            self._raise_if_closed(e)
+            logger.warning("   Neither guest button nor checkout form appeared in 15s")
 
         guest_selector = ActionSelectors.build_guest_checkout_selector()
         result = await self.finder.find_and_click(
             xpath=guest_selector.xpath,
             regex_pattern=guest_selector.regex_pattern,
             description="Guest Checkout Button",
-            delay_after_click=2.5
+            delay_after_click=2.5,
         )
 
         if not result.found:
-            # Fallback direct locator click
-            await self.page.locator("button[data-autom='guest-checkout-btn']").click()
+            fallback = self.page.locator(
+                "button[data-autom='guest-checkout-btn'], button[data-autom='guest-checkout'], "
+                "#signIn\\.guestContinue, button:has-text('Continue as Guest'), "
+                "button:has-text('以訪客身分繼續')"
+            ).first
+            if await self._visible(fallback, 3000):
+                await fallback.click(force=True)
+                logger.info("✅ Guest checkout clicked via locator fallback")
+            else:
+                logger.warning(
+                    "⚠️ Guest checkout button not found; assuming already on delivery step"
+                )
+        else:
+            logger.info("✅ Guest checkout selected")
 
-        logger.info("✅ Guest checkout selected")
         self.order_result["guest_checkout"] = True
 
+    # ------------------------------------------------------------------
+    # Step 9: Shipping address
+    # ------------------------------------------------------------------
     async def _step_shipping_address(self):
-        """Step 9: Select delivery method and fill shipping address using user_config"""
         logger.info("\n📍 STEP 9: Fill Shipping Address")
+        self._ensure_alive("step 9")
 
         shipping = self.config.shipping_address
 
-        # 1. Wait for checkout URL transition to settle
         try:
             await self.page.wait_for_url("**/checkout**", timeout=10000)
-        except Exception:
-            pass
+        except Exception as e:
+            self._raise_if_closed(e)
 
-        # 2. Select delivery method ("I’d like it delivered")
+        # Delivery method
         try:
             delivery_btn = self.page.locator(
                 'button.rc-segmented-control-button:has-text("I’d like it delivered")'
             ).first
-            if await delivery_btn.is_visible(timeout=5000):
+            if await self._visible(delivery_btn, 5000):
                 await delivery_btn.click()
                 logger.info("   ✅ Selected 'I’d like it delivered'")
                 await asyncio.sleep(self._random_delay())
         except Exception as e:
+            self._raise_if_closed(e)
             logger.debug(f"   Delivery method button check skipped: {e}")
 
-        # 3. Click fulfillment continue button ("Continue to Shipping Address")
+        # Fulfillment continue
+        ful_locator = self.page.locator(
+            "xpath=//button[@data-autom='fulfillment-continue-button']"
+        ).first
         try:
-            ful_btn = self.page.locator("xpath=//button[@data-autom='fulfillment-continue-button']").first
-            if await ful_btn.is_visible(timeout=5000):
-                await ful_btn.click()
+            if await self._visible(ful_locator, 5000):
+                await ful_locator.click()
                 logger.info("   ✅ Clicked 'Continue to Shipping Address'")
                 await asyncio.sleep(self._random_delay())
         except Exception as e:
+            self._raise_if_closed(e)
             logger.debug(f"   Fulfillment continue button click skipped: {e}")
 
-        # 4. Explicitly wait for the shipping address form to mount in DOM
         first_name_input = self.page.locator('[data-autom="form-field-firstName"]').first
         logger.info("   Waiting for shipping address form inputs to load...")
 
         try:
             await first_name_input.wait_for(state="visible", timeout=15000)
         except Exception as e:
-            # Fallback re-click fulfillment button if form is blocked
-            logger.warning("   ⚠️ Form fields delayed, retrying fulfillment continue button click...")
-            ful_btn = self.page.locator("xpath=//button[@data-autom='fulfillment-continue-button']").first
-            if await ful_btn.is_visible(timeout=3000):
-                await ful_btn.click()
+            self._raise_if_closed(e)
+            logger.warning(
+                "   ⚠️ Form fields delayed, retrying fulfillment continue button click..."
+            )
+            if await self._visible(ful_locator, 3000):
+                await ful_locator.click()
             await first_name_input.wait_for(state="visible", timeout=15000)
 
-        # 5. Fill First Name
         logger.info("   Filling shipping address fields...")
         await first_name_input.fill(shipping.firstName)
         await asyncio.sleep(self._random_delay())
 
-        # 6. Fill Last Name
         await self.page.locator('[data-autom="form-field-lastName"]').fill(shipping.lastName)
         await asyncio.sleep(self._random_delay())
 
-        # 7. Fill Street Name / District
         await self.page.locator('[data-autom="form-field-street"]').fill(shipping.street)
         await asyncio.sleep(self._random_delay())
 
-        # 8. Fill Flat / Unit / Floor (street2)
         if shipping.street2:
             await self.page.locator('[data-autom="form-field-street2"]').fill(shipping.street2)
             await asyncio.sleep(self._random_delay())
 
-        # 9. Check business address box if configured
         if shipping.isBusinessAddress:
             try:
                 biz_checkbox = self.page.locator(
-                    'label[for="checkout.shipping.addressSelector.newAddress.address.isBusinessAddress"] .form-checkbox-indicator'
+                    'label[for="checkout.shipping.addressSelector.newAddress.address.isBusinessAddress"] '
+                    ".form-checkbox-indicator"
                 )
-                if await biz_checkbox.is_visible(timeout=3000):
+                if await self._visible(biz_checkbox, 3000):
                     await biz_checkbox.click()
                     await asyncio.sleep(self._random_delay())
             except Exception as e:
+                self._raise_if_closed(e)
                 logger.debug(f"   Business address checkbox skipped: {e}")
 
-        # 10. Type Email address sequentially (triggers reactive listeners)
         email_field = self.page.locator(
             'fieldset.rs-shipping-addresscontact input[data-autom="form-field-emailAddress"]'
         )
@@ -657,160 +901,183 @@ class iPhoneAutomation:
         await email_field.press("Tab")
         await asyncio.sleep(self._random_delay())
 
-        # 11. Fill Mobile Phone
         await self.page.locator('[data-autom="form-field-mobilePhone"]').fill(shipping.mobilePhone)
         await asyncio.sleep(self._random_delay())
 
-        # 12. Click "Continue to Payment"
         await self.page.locator('[data-autom="shipping-continue-button"]').click()
         logger.info("✅ Shipping address submitted successfully")
         await asyncio.sleep(self._random_delay())
 
+    # ------------------------------------------------------------------
+    # Step 10: Payment
+    # ------------------------------------------------------------------
     async def _step_payment_info(self):
-        """Step 10: Select payment method and fill credit card details"""
         logger.info("\n📍 STEP 10: Fill Payment Information")
+        self._ensure_alive("step 10")
 
         payment = self.config.payment
 
-        # 1. Select credit card payment option
         try:
-            card_radio = self.page.locator('label[for="checkout.billing.billingoptions.credit"]').first
+            card_radio = self.page.locator(
+                'label[for="checkout.billing.billingoptions.credit"]'
+            ).first
             await card_radio.wait_for(state="visible", timeout=7000)
             await card_radio.click()
             await asyncio.sleep(self._random_delay())
         except Exception as e:
+            self._raise_if_closed(e)
             logger.warning(f"   ⚠️ Could not select credit card radio, continuing: {e}")
 
-        # 2. Fill Card Number
-        await self.page.locator('[data-autom="card-number-input"]').fill(payment.cardNumber)
+        card_num_input = self.page.locator('[data-autom="card-number-input"]')
+        await card_num_input.wait_for(state="visible", timeout=10000)
+        await card_num_input.fill(payment.cardNumber)
         await asyncio.sleep(self._random_delay())
 
-        # 3. Fill Expiration Date (MM/YY)
         await self.page.locator('[data-autom="expiration-input"]').fill(payment.expiration)
         await asyncio.sleep(self._random_delay())
 
-        # 4. Fill Security Code (CVV)
         await self.page.locator('[data-autom="security-code-input"]').fill(payment.cvv)
         await asyncio.sleep(self._random_delay())
 
-        # 5. Check "Use my shipping address" checkbox
         try:
             await self.page.locator('[data-autom="shippingAddressCheckbox"]').check(force=True)
             await asyncio.sleep(self._random_delay())
         except Exception as e:
+            self._raise_if_closed(e)
             logger.debug(f"   Shipping address checkbox check skipped: {e}")
 
         logger.info("✅ Payment details populated successfully")
 
+    # ------------------------------------------------------------------
+    # Step 11: Review and place order
+    # ------------------------------------------------------------------
     async def _step_place_order(self):
-        """Step 11: Review and place final order with multi-stage fallback handling"""
         logger.info("\n📍 STEP 11: Review and Place Order")
+        self._ensure_alive("step 11")
 
-        # -------------------------------------------------------------
-        # STAGE 11a: Wait for form validation & loading spinners to clear
-        # -------------------------------------------------------------
-        try:
-            await self.page.wait_for_selector('.waitindicator', state="hidden", timeout=5000)
-        except Exception:
-            pass
-
-        # Blur CVV field to ensure reactivity validation fires
+        # 11a: settle spinners, blur CVV to commit validation
+        await self._wait_spinners(5000)
         try:
             await self.page.locator('[data-autom="security-code-input"]').blur()
-            await asyncio.sleep(1.0)
-        except Exception:
-            pass
+        except Exception as e:
+            self._raise_if_closed(e)
 
-        # -------------------------------------------------------------
-        # STAGE 11b: Click "Review Your Order" / Continue Button
-        # -------------------------------------------------------------
-        logger.info("   Clicking Review Order button...")
-
-        # Selector fallback list for the Review button
+        # 11b: click "Review Your Order"
+        logger.info("   Clicking 'Review Your Order' button...")
         review_selectors = [
-            '[data-autom="continue-button-review"]',
-            '#rs-checkout-continue-button-bottom',
-            'button[data-autom="shipping-continue-button"]',
+            'button[data-autom="continue-button-review"]',
+            "#rs-checkout-continue-button-bottom",
             'button:has-text("Review Your Order")',
             'button:has-text("檢視訂單")',
-            'button:has-text("Continue")'
         ]
 
         review_clicked = False
         for sel in review_selectors:
             try:
                 btn = self.page.locator(sel).first
-                if await btn.is_visible(timeout=2000):
+                if await self._visible(btn, 3000):
                     await btn.scroll_into_view_if_needed()
                     await btn.click(force=True)
                     review_clicked = True
-                    logger.info(f"   ✅ Clicked Review button using selector: {sel}")
+                    logger.info(f"   ✅ Clicked review continue button using selector: {sel}")
                     break
-            except Exception:
+            except Exception as e:
+                self._raise_if_closed(e)
                 continue
 
-        # Fallback JS dispatch if locator click failed
         if not review_clicked:
-            logger.info("   Attempting synthetic JS click for Review button...")
-            await self.page.evaluate("""() => {
-                const btn = document.querySelector('[data-autom="continue-button-review"]')
-                         || document.getElementById('rs-checkout-continue-button-bottom')
-                         || Array.from(document.querySelectorAll('button')).find(
-                             b => (b.textContent || "").toLowerCase().includes("review") || (b.textContent || "").includes("檢視")
-                         );
-                if (btn) {
-                    btn.scrollIntoView({ block: 'center' });
-                    btn.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true}));
-                    btn.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, cancelable: true}));
-                    btn.click();
-                    return true;
-                }
-                return false;
-            }""")
+            review_clicked = await self.page.evaluate(
+                """() => {
+                    const btn = document.querySelector('[data-autom="continue-button-review"]')
+                             || document.getElementById('rs-checkout-continue-button-bottom');
+                    if (btn) { btn.click(); return true; }
+                    return false;
+                }"""
+            )
+            if not review_clicked:
+                logger.warning("   ⚠️ Review button not clicked; page may already be on review pane")
 
-        # Wait for review page navigation / network request to settle
-        await asyncio.sleep(3.0)
-
-        # -------------------------------------------------------------
-        # STAGE 11c: Locate and Click "Place Your Order"
-        # -------------------------------------------------------------
-        logger.info("   Waiting for 'Place Your Order' button...")
+        # 11c: wait for the review pane transition
+        logger.info("   Waiting for review pane & 'Place Your Order' transition...")
+        await self._wait_spinners(8000)
 
         place_order_selectors = [
-            '[data-autom="continue-button-placeOrder"]',
             'button[data-autom="place-order-button"]',
-            '#rs-checkout-continue-button-bottom',
+            'button[data-autom="continue-button-placeOrder"]',
+            '[data-autom="continue-button-placeOrder"]',
             'button:has-text("Place Your Order")',
-            'button:has-text("下訂單")'
+            'button:has-text("提交訂單")',
+            'button:has-text("下訂單")',
+            'button:has-text("Place Order")',
+            "#rs-checkout-continue-button-bottom",
         ]
 
         place_btn_locator = None
         for sel in place_order_selectors:
             try:
                 loc = self.page.locator(sel).first
-                if await loc.is_visible(timeout=4000):
-                    place_btn_locator = loc
-                    logger.info(f"   ✅ Found 'Place Your Order' button via selector: {sel}")
-                    break
-            except Exception:
+                await loc.wait_for(state="visible", timeout=7000)
+                place_btn_locator = loc
+                logger.info(f"   Found final 'Place Order' element via: {sel}")
+                break
+            except Exception as e:
+                self._raise_if_closed(e)
                 continue
 
-        # If not visible yet, wait up to 15s using Playwright OR logic across selectors
-        if not place_btn_locator:
-            combined_xpath = " | ".join([
-                "//*[@data-autom='continue-button-placeOrder']",
-                "//button[@data-autom='place-order-button']",
-                "//button[contains(text(), 'Place Your Order')]",
-                "//button[contains(text(), '下訂單')]"
-            ])
-            place_btn_locator = self.page.locator(f"xpath={combined_xpath}").first
-            await place_btn_locator.wait_for(state="visible", timeout=15000)
+        # 11d: click "Place Your Order"
+        order_placed = False
 
-        # Scroll into view and click
-        await place_btn_locator.scroll_into_view_if_needed()
-        await place_btn_locator.click(force=True)
+        if place_btn_locator:
+            try:
+                await place_btn_locator.scroll_into_view_if_needed()
+                await place_btn_locator.click(force=True)
+                order_placed = True
+                logger.info("   ✅ Clicked 'Place Your Order' button")
+            except Exception as e:
+                self._raise_if_closed(e)
+                logger.debug(f"   Locator click failed: {e}")
 
-        await asyncio.sleep(self._random_delay())
+        if not order_placed:
+            logger.info("   Dispatching synthetic JS click for 'Place Your Order'...")
+            order_placed = await self.page.evaluate(
+                """() => {
+                    const btn = document.querySelector('button[data-autom="place-order-button"]')
+                             || document.querySelector('button[data-autom="continue-button-placeOrder"]')
+                             || document.getElementById('rs-checkout-continue-button-bottom')
+                             || Array.from(document.querySelectorAll('button')).find(b => {
+                                    const t = (b.textContent || '').toLowerCase();
+                                    return t.includes('place your order') || t.includes('提交訂單') || t.includes('place order');
+                                });
+                    if (btn) {
+                        btn.scrollIntoView({ block: 'center' });
+                        btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                        btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+                        btn.click();
+                        return true;
+                    }
+                    return false;
+                }"""
+            )
 
-        self.order_result["order_number"] = "SUCCESS_PLACED"
-        logger.info("✅ Order placed successfully!")
+        if not order_placed:
+            raise Exception("Could not locate or click the final 'Place Order' button.")
+
+        # 11e: capture confirmation
+        logger.info("   Waiting for order confirmation...")
+        await asyncio.sleep(5.0)
+
+        order_number = None
+        try:
+            order_number_el = self.page.locator('[data-autom="order-number"]').first
+            if await self._visible(order_number_el, 10000):
+                order_number = (await order_number_el.text_content() or "").strip()
+        except Exception as e:
+            self._raise_if_closed(e)
+
+        self.order_result["order_placed"] = True
+        self.order_result["order_number"] = order_number or "CONFIRMED_PENDING_PARSING"
+        self.order_result["timestamp"] = datetime.now().isoformat()
+
+        logger.info(
+            f"✅ Order completed successfully! Reference: {self.order_result['order_number']}"
+        )

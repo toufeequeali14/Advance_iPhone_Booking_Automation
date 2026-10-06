@@ -1,3 +1,5 @@
+# concurrent_main.py
+
 import asyncio
 import logging
 import copy
@@ -55,6 +57,7 @@ BASE_CONFIG = UserTaskConfig(
         expiration="12/28",
         cvv="123"
     ),
+    proxy=None,  # Explicitly default to None (Direct local connection)
     timing=TimingConfig(
         input_delay_min=0.3,
         input_delay_max=0.8,
@@ -131,12 +134,9 @@ def load_cards_from_csv(filename: str = "cards.csv") -> List[PaymentCard]:
     logger.info(f"✅ Loaded {len(cards)} payment cards from '{target_file}'")
     return cards
 
+
 def load_addresses_from_csv(filename: str = "addresses.csv") -> List[ShippingAddress]:
-    """
-    Reads shipping addresses from addresses.csv or addresses.txt.
-    Format per row:
-    firstName,lastName,street,street2,email,mobilePhone,isBusinessAddress
-    """
+    """Reads shipping addresses from addresses.csv or addresses.txt."""
     addresses = []
     target_file = filename if os.path.exists(filename) else "addresses.txt"
 
@@ -150,7 +150,6 @@ def load_addresses_from_csv(filename: str = "addresses.csv") -> List[ShippingAdd
             if not row:
                 continue
 
-            # Ensure row items are flattened into individual column parts
             if len(row) == 1 and "," in row[0]:
                 parts = [p.strip() for p in row[0].split(",")]
             else:
@@ -315,9 +314,17 @@ async def run_single_task(browser, task_config: UserTaskConfig) -> Dict[str, Any
         )
     }
 
-    if task_config.proxy:
-        context_kwargs["proxy"] = task_config.proxy.to_playwright_dict()
-        logger.info(f"   🔒 [{task_id}] Bound to proxy: {task_config.proxy.server}")
+    # Safe proxy check handling ProxyConfig, string, or None
+    proxy_val = getattr(task_config, 'proxy', None)
+    if proxy_val and proxy_val != "DIRECT":
+        if isinstance(proxy_val, ProxyConfig):
+            context_kwargs["proxy"] = proxy_val.to_playwright_dict()
+            logger.info(f"   🔒 [{task_id}] Bound to proxy: {proxy_val.server}")
+        elif isinstance(proxy_val, str):
+            context_kwargs["proxy"] = {"server": proxy_val}
+            logger.info(f"   🔒 [{task_id}] Bound to proxy: {proxy_val}")
+    else:
+        logger.info(f"   🌐 [{task_id}] Running via DIRECT connection (Local IP)")
 
     context = await browser.new_context(**context_kwargs)
     page = await context.new_page()
@@ -370,20 +377,21 @@ async def run_concurrent_tasks(
         assigned_color_str = valid_colors[(i - 1) % len(valid_colors)]
         config.phone_config.color = ColorOption(assigned_color_str)
 
-        # Assign 1:1 dedicated proxy
-        if i <= len(proxy_pool):
-            config.proxy = proxy_pool[i - 1]
+        # Assign proxy safely (if proxies exist, cycle/assign; else default to None / DIRECT)
+        if proxy_pool and len(proxy_pool) > 0:
+            config.proxy = proxy_pool[(i - 1) % len(proxy_pool)]
+        else:
+            config.proxy = None  # Direct connection
 
-        # Assign card (either separate card per task or cycle if single/fewer cards)
+        # Assign card
         if card_pool:
             card_index = (i - 1) if len(card_pool) > 1 else 0
             config.payment = card_pool[card_index % len(card_pool)]
 
-        # Assign address (either separate address per task or cycle if single/fewer addresses)
+        # Assign address
         if address_pool:
             addr_index = (i - 1) if len(address_pool) > 1 else 0
             assigned_addr = copy.deepcopy(address_pool[addr_index % len(address_pool)])
-            # Unique email fallback if email field is empty in address pool row
             if not assigned_addr.email:
                 assigned_addr.email = f"john.doe.{i}@example.com"
             config.shipping_address = assigned_addr
