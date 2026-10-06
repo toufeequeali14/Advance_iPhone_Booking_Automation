@@ -25,6 +25,7 @@ from logger_setup import (
     setup_global_logger,
 )
 from pdf_generator import PDFReportGenerator
+from product_registry import PRODUCT_REGISTRY
 from selector_builders import (
     ActionSelectors,
     DimensionSelectors,
@@ -37,43 +38,6 @@ from user_config import UserTaskConfig
 # Shared global logger and PDF builder
 logger = setup_global_logger("app")
 pdf_generator = PDFReportGenerator(output_dir="reports/pdf")
-
-# ===== PRODUCT REGISTRY =====
-PRODUCT_REGISTRY = {
-    "iphoneduo": {
-        "data_autom": "IPHONEDUO_MAIN",
-        "name": "iPhone Duo",
-        "colors": ["starwhite", "nightsky"],
-        "storages": ["256gb", "512gb", "1tb", "2tb"],
-        "has_size": False,
-        "url": "https://www.apple.com/hk/shop/buy-iphone",
-    },
-    "iphone18pro": {
-        "data_autom": "IPHONE18PRO_MAIN",
-        "name": "iPhone 18 Pro",
-        "colors": ["burgundy", "glacier", "silver", "black"],
-        "storages": ["256gb", "512gb", "1tb"],
-        "has_size": True,
-        "sizes": ["6.3inch", "6.9inch"],
-        "url": "https://www.apple.com/hk/shop/buy-iphone",
-    },
-    "iphone18": {
-        "data_autom": "IPHONE18_MAIN",
-        "name": "iPhone 18",
-        "colors": ["white", "black", "blue", "green"],
-        "storages": ["128gb", "256gb", "512gb"],
-        "has_size": False,
-        "url": "https://www.apple.com/hk/shop/buy-iphone",
-    },
-    "iphoneair": {
-        "data_autom": "IPHONEAIR_MAIN",
-        "name": "iPhone Air",
-        "colors": ["skyblue", "cloudwhite", "spaceblack", "lightgold"],
-        "storages": ["256gb", "512gb", "1tb"],
-        "has_size": False,
-        "url": "https://www.apple.com/hk/shop/buy-iphone",
-    },
-}
 
 SPINNER_SELECTOR = '.waitindicator, [aria-busy="true"]'
 
@@ -299,6 +263,23 @@ class iPhoneAutomation:
                 f"{product['name']}. Available: {product['storages']}"
             )
 
+        if product.get("has_size") and not product.get("default_size"):
+            raise ValueError(
+                f"{product['name']} needs a default_size in product_registry.py"
+            )
+
+        cfg_size = self.config.phone_config.size
+        if (
+            product.get("default_size")
+            and cfg_size
+            and cfg_size.value.replace(".", "_")
+            != product["default_size"].replace(".", "_")
+        ):
+            logger.warning(
+                f"   Config size {cfg_size.value} ignored; {product['name']} uses "
+                f"{product['default_size']}"
+            )
+
         logger.info(f"✅ Product validation passed: {product['name']}")
         self.order_result["product"] = product["name"]
 
@@ -329,7 +310,24 @@ class iPhoneAutomation:
         ]
 
         clicked = False
-        for sel in candidate_selectors:
+
+        # Products with a known URL fragment: read the card's own link and open
+        # it, instead of a coordinate click that can land on a neighbouring card.
+        if product.get("url_contains"):
+            href = None
+            try:
+                anchor = self.page.locator(f'a[data-autom="{data_autom_id}"]').first
+                await anchor.wait_for(state="attached", timeout=8000)
+                href = await anchor.get_attribute("href")
+            except Exception as e:
+                self._raise_if_closed(e)
+                logger.warning(f"   Could not read card link: {e}")
+            if href:
+                logger.info(f"   Opening product link: {href}")
+                await self.page.goto(href, wait_until="networkidle")
+                clicked = True
+
+        for sel in ([] if clicked else candidate_selectors):
             try:
                 locator = self.page.locator(sel).first
                 if await self._visible(locator, 3000):
@@ -353,13 +351,21 @@ class iPhoneAutomation:
             clicked = result.found
 
         if not clicked:
-            target_url = f"https://www.apple.com/hk/shop/buy-iphone/{product_lower}"
+            slug = product.get("slug", product_lower)
+            target_url = f"https://www.apple.com/hk/shop/buy-iphone/{slug}"
             logger.warning(
                 f"   ⚠️ CTA click missed, navigating directly to: {target_url}"
             )
             await self.page.goto(target_url, wait_until="networkidle")
 
-        logger.info(f"✅ Product page loaded: {product['name']}")
+        expected = product.get("url_contains")
+        if expected and expected not in self.page.url:
+            raise Exception(
+                f"Wrong product page for {product['name']}: expected URL containing "
+                f"'{expected}', got {self.page.url}"
+            )
+
+        logger.info(f"✅ Product page loaded: {product['name']} ({self.page.url})")
         self.order_result["product_selected"] = True
 
     # ------------------------------------------------------------------
@@ -369,28 +375,56 @@ class iPhoneAutomation:
         logger.info("\n📍 STEP 1.5: Select Display Size")
         self._ensure_alive("step 1.5")
 
-        if not self.config.phone_config.size:
-            logger.warning("⚠️ No display size specified in config, skipping...")
-            return
-
-        size_code = self.config.phone_config.size.value
+        # The registry entry decides the model (18 Pro = 6.3inch, 18 Pro Max =
+        # 6.9inch), so the dashboard choice cannot be overridden by a config default.
+        product = PRODUCT_REGISTRY[self.config.target_product.lower()]
+        size_code = product.get("default_size")
+        if not size_code:
+            if not self.config.phone_config.size:
+                # Pro Max is pre-selected on the page, so skipping would
+                # silently order the wrong phone.
+                raise ValueError(f"No display size defined for {product['name']}")
+            size_code = self.config.phone_config.size.value
         logger.info(f"   Selecting size: {size_code}")
 
-        size_selector = DimensionSelectors.build_size_selector(size_code)
+        # Apple's markup: data-autom="dimensionScreensize6_3inch" (18 Pro) and
+        # "dimensionScreensize6_9inch" (18 Pro Max). Dots become underscores.
+        autom_key = size_code.replace(".", "_")
+        radio = self.page.locator(
+            f'input[data-autom="dimensionScreensize{autom_key}"]'
+        ).first
+        label = self.page.locator(
+            f'input[data-autom="dimensionScreensize{autom_key}"] + label'
+        ).first
 
-        result = await self.finder.find_and_click(
-            xpath=size_selector.xpath,
-            regex_pattern=size_selector.regex_pattern,
-            description=f"Size: {size_code}",
-            delay_after_click=self._random_delay(),
-        )
+        method = "locator"
+        try:
+            await label.wait_for(state="visible", timeout=8000)
+            await label.scroll_into_view_if_needed()
+            await label.click(force=True)
+            await asyncio.sleep(self._random_delay())
+        except Exception as e:
+            self._raise_if_closed(e)
+            logger.warning(f"   Direct size click failed ({e}); trying finder...")
+            method = "finder"
+            size_selector = DimensionSelectors.build_size_selector(size_code)
+            await self.finder.find_and_click(
+                xpath=size_selector.xpath,
+                regex_pattern=size_selector.regex_pattern,
+                description=f"Size: {size_code}",
+                delay_after_click=self._random_delay(),
+            )
 
-        if not result.found:
-            logger.warning("⚠️ Size selector not found on page - continuing...")
-            await asyncio.sleep(1)
-            return
+        # Verify: a wrong size means ordering the wrong phone.
+        checked = False
+        try:
+            checked = await radio.is_checked()
+        except Exception as e:
+            self._raise_if_closed(e)
+        if not checked:
+            raise Exception(f"Size {size_code} is not selected after click ({method})")
 
-        logger.info(f"✅ Size selected: {size_code} ({result.strategy.value})")
+        logger.info(f"✅ Size selected and verified: {size_code} ({method})")
         self.order_result["size_selected"] = size_code
 
     # ------------------------------------------------------------------

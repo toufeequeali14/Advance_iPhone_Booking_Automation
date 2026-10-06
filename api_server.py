@@ -124,7 +124,10 @@ async def stream(task: Optional[str] = None):
             for p in list(LOGS.rglob("*.log")):
                 if task and p.stem != task:
                     continue
-                size, start = p.stat().st_size, pos.get(p, 0)
+                try:
+                    size, start = p.stat().st_size, pos.get(p, 0)
+                except OSError:
+                    continue
                 if size < start:
                     start = 0
                 if size > start:
@@ -169,10 +172,12 @@ def resources():
 @app.get("/api/options")
 def options():
     try:
-        from automation import PRODUCT_REGISTRY
+        # Side-effect-free module: importing automation.py here would open
+        # global_run.log in this process and block deleting it on Windows.
+        from product_registry import PRODUCT_REGISTRY
         return {"products": [{"key": k, "name": v["name"]} for k, v in PRODUCT_REGISTRY.items()]}
     except Exception as e:
-        return {"products": [], "error": f"Could not load PRODUCT_REGISTRY from automation.py: {e}"}
+        return {"products": [], "error": f"Could not load PRODUCT_REGISTRY from product_registry.py: {e}"}
 
 
 @app.get("/api/files")
@@ -200,9 +205,9 @@ def start(cfg: RunConfig):
     if run_active():
         raise HTTPException(409, "a run is already active")
     try:
-        from automation import PRODUCT_REGISTRY
+        from product_registry import PRODUCT_REGISTRY
     except Exception as e:
-        raise HTTPException(500, f"Could not load automation.py: {e}")
+        raise HTTPException(500, f"Could not load product_registry.py: {e}")
     if cfg.product not in PRODUCT_REGISTRY:
         raise HTTPException(400, f"unknown product '{cfg.product}'")
     (ROOT / "run_config.json").write_text(cfg.model_dump_json(indent=2))
@@ -248,6 +253,25 @@ async def upload(kind: str, request: Request):
     return {"saved_as": UPLOAD_NAMES[kind], "rows": len(rows)}
 
 
+def _remove(f: Path) -> bool:
+    """Delete a file. On Windows a file held open by another process raises
+    PermissionError (WinError 32); for .log files, truncate in place instead."""
+    try:
+        f.unlink()
+        return True
+    except PermissionError:
+        if f.suffix.lower() == ".log":
+            try:
+                with f.open("w"):
+                    pass
+                return True
+            except OSError:
+                pass
+        return False
+    except FileNotFoundError:
+        return True
+
+
 @app.post("/api/clear/{what}")
 def clear(what: str):
     targets = {"logs": LOGS, "pdf": PDFS, "screenshots": SHOTS}
@@ -256,13 +280,15 @@ def clear(what: str):
         raise HTTPException(404, "unknown target")
     if "logs" in names and run_active():
         raise HTTPException(409, "stop the run before clearing logs")
-    removed = 0
+    removed, skipped = 0, []
     for n in names:
         for f in targets[n].rglob("*"):
             if f.is_file():
-                f.unlink()
-                removed += 1
-    return {"removed": removed}
+                if _remove(f):
+                    removed += 1
+                else:
+                    skipped.append(f.name)
+    return {"removed": removed, "skipped": skipped}
 
 
 app.mount("/files", StaticFiles(directory=REPORTS), name="files")

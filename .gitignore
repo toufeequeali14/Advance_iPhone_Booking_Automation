@@ -2,6 +2,5 @@
 .venv/
 src/automation/__pycache__/browser_automation.cpython-312.pyc
 __pycache__/
-proxies.csv
-cards.csv
-addresses.csv
+reports/
+run_config.json
