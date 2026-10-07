@@ -27,6 +27,8 @@ BAD = ("ERROR", "CRITICAL")
 
 app = FastAPI(title="AOS dashboard")
 proc: Optional[subprocess.Popen] = None
+retrying: Optional[set] = None  # task ids of the current retry run (None = full run)
+OLD_LOGS = REPORTS / "previous_attempts"
 
 
 def tail(p: Path, n=256_000) -> str:
@@ -60,6 +62,8 @@ def summarize(p: Path, run_active: bool) -> dict:
             cur = max(cur, n)
     order = next((m.group(0) for l in reversed(lines) if (m := ORDER_RX.search(l))), None)
     active = run_active or (time.time() - p.stat().st_mtime) < 30
+    if run_active and retrying is not None and p.stem not in retrying:
+        active = False  # a retry run is going, but not for this task
     reason = errs[-1][-160:] if errs else ""
     if order:
         status = "success"
@@ -157,14 +161,14 @@ def read_rows(name: str):
 @app.get("/api/resources")
 def resources():
     cards = read_rows("cards.csv")
-    proxies = read_rows("proxies.csv")
+    proxies = read_rows("proxies.csv") or read_rows("proxies.txt")
     addrs = read_rows("addresses.csv")
     def last4(r):
         digits = re.sub(r"\D", "", r[0].split(":")[0])
         return digits[-4:]
     return {
         "cards": [last4(r) for r in cards],
-        "proxies": [r[0].split(":")[0] for r in proxies],
+        "proxies": len(proxies),  # count only: proxy details are never sent to the browser
         "addresses": [" ".join(r[:2]) for r in addrs],
     }
 
@@ -189,21 +193,24 @@ def files():
 class RunConfig(BaseModel):
     product: str
     task_count: int
-    proxy_mode: Literal["none", "dedicated", "rotating"] = "dedicated"
+    proxy_mode: Literal["none", "single", "rotating"] = "none"
+    per_browser: int = 10
     card_mode: Literal["per_task", "single"] = "per_task"
     address_mode: Literal["per_task", "single"] = "per_task"
     headless: bool = False
+    retry_tasks: Optional[list] = None
+
+
+class RetryIn(BaseModel):
+    tasks: Optional[list] = None  # None or empty = every failed task
 
 
 def run_active() -> bool:
     return bool(proc and proc.poll() is None)
 
 
-@app.post("/api/start")
-def start(cfg: RunConfig):
+def _launch(cfg: RunConfig):
     global proc
-    if run_active():
-        raise HTTPException(409, "a run is already active")
     try:
         from product_registry import PRODUCT_REGISTRY
     except Exception as e:
@@ -218,6 +225,47 @@ def start(cfg: RunConfig):
         kw["start_new_session"] = True
     proc = subprocess.Popen([sys.executable, "headless_runner.py"], **kw)
     return {"pid": proc.pid, "product": cfg.product, "name": PRODUCT_REGISTRY[cfg.product]["name"], "tasks": cfg.task_count}
+
+
+@app.post("/api/start")
+def start(cfg: RunConfig):
+    global retrying
+    if run_active():
+        raise HTTPException(409, "a run is already active")
+    cfg.retry_tasks = None
+    retrying = None
+    return _launch(cfg)
+
+
+@app.post("/api/retry")
+def retry(body: RetryIn):
+    """Re-run failed tasks only. Each keeps its own card, address and colour."""
+    global retrying
+    if run_active():
+        raise HTTPException(409, "a run is already active")
+    cfg_file = ROOT / "run_config.json"
+    if not cfg_file.exists():
+        raise HTTPException(400, "there is no previous run to retry")
+    cfg = RunConfig(**json.loads(cfg_file.read_text()))
+    logs = {p.stem: p for p in LOGS.rglob("task_*.log")}
+    failed = {i for i, p in logs.items() if summarize(p, False)["status"] == "failed"}
+    ids = [t for t in (body.tasks or sorted(failed)) if t in failed]
+    if not ids:
+        raise HTTPException(400, "no failed tasks to retry")
+    # Keep the old log for reference so the new attempt starts clean.
+    OLD_LOGS.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    for i in ids:
+        try:
+            logs[i].replace(OLD_LOGS / f"{i}_{stamp}.log")
+        except OSError:
+            try:
+                logs[i].write_text("")
+            except OSError:
+                pass
+    cfg.retry_tasks = ids
+    retrying = set(ids)
+    return {**_launch(cfg), "retrying": ids}
 
 
 @app.post("/api/stop")

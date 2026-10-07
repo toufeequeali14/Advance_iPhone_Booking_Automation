@@ -67,18 +67,21 @@ a{color:var(--ac)}
 <div class="top"><span id="st" class="b">idle</span><span class="sp"></span><span id="cnt"></span></div>
 
 <section class="pg on" id="setup"><div class="g2"><div>
-<div class="card"><h3>Tasks to run</h3><div class="big"><input id="n" type="number" min="1" max="100" value="5"><input id="nr" type="range" min="1" max="100" value="5"><span class="mu">concurrent browsers</span></div></div>
+<div class="card"><h3>Tasks to run</h3><div class="big"><input id="n" type="number" min="1" max="100" value="5"><input id="nr" type="range" min="1" max="100" value="5"><span class="mu">total requests</span></div></div>
+<div class="card"><h3>Browsers</h3><div class="big"><input id="pb" type="number" min="1" max="100" value="10"><span class="mu">requests per browser</span></div><div class="note" id="pbn"></div></div>
 <div class="card"><h3>Phone</h3><select id="prod" style="min-width:240px"></select></div>
 <div class="card"><h3>Card</h3><div class="seg"><label><input type="radio" name="cd" value="per_task" checked>Separate card per task</label><label><input type="radio" name="cd" value="single">Single card</label></div><div class="note" id="cdn" hidden>Every task will use the same card. Nothing cancels the other tasks when one succeeds, so duplicate orders are possible.</div></div>
 <div class="card"><h3>Address</h3><div class="seg"><label><input type="radio" name="ad" value="per_task" checked>Separate address per task</label><label><input type="radio" name="ad" value="single">Single address</label></div></div>
+<div class="card"><h3>Proxy</h3><div class="seg"><label><input type="radio" name="px" value="none" checked>No proxy</label><label><input type="radio" name="px" value="single">Single proxy</label><label><input type="radio" name="px" value="rotating">Rotating proxies</label></div><div class="note" id="pxn"></div></div>
 <div class="card"><h3>Runtime</h3><label><input type="checkbox" id="hl"> Headless browsers</label></div>
 </div>
 <div><div class="card pf" id="pf"></div><button class="p" id="go" style="width:100%">Start run</button><button id="halt" style="width:100%;margin-top:6px">Stop all</button><div id="msg" class="note"></div></div></div></section>
 
 <section class="pg" id="res">
 <div class="card"><h3>Import files</h3>
-<div class="mu" style="margin-bottom:6px">Choose any file name. It is saved in the project folder as cards.csv or addresses.csv, replacing the current one. You can also add and edit cards and addresses below.</div>
+<div class="mu" style="margin-bottom:6px">Choose any file name. It is saved in the project folder as cards.csv, addresses.csv or proxies.csv, replacing the current one. You can also add and edit cards and addresses below.</div>
 <div class="imp"><b>Cards</b><button data-k="cards">Choose file</button><span class="mu" id="up-cards"></span></div>
+<div class="imp"><b>Proxies</b><button data-k="proxies">Choose file</button><span class="mu" id="up-proxies"></span></div>
 <div class="imp"><b>Addresses</b><button data-k="addresses">Choose file</button><span class="mu" id="up-addresses"></span></div></div>
 
 <div class="card">
@@ -113,7 +116,7 @@ a{color:var(--ac)}
 </div>
 </section>
 
-<section class="pg" id="run"><div class="bar" id="sum"></div><div class="card"><table id="rt"></table></div></section>
+<section class="pg" id="run"><div class="bar" id="sum"></div><div class="bar" id="rtry" style="display:none"></div><div class="card"><table id="rt"></table></div></section>
 
 <section class="pg" id="logs">
 <div class="bar" id="fl"></div>
@@ -131,7 +134,7 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const j=(u,o)=>fetch(u,o).then(r=>r.json());
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const val=n=>$(`input[name=${n}]:checked`).value;
-let R={cards:[],proxies:[],addresses:[]},T=[],STEPS=[],filter='all',open=null,buf=[],es=null,optErr='';
+let R={cards:[],proxies:0,addresses:[]},T=[],STEPS=[],filter='all',open=null,buf=[],es=null,optErr='';
 let CARDS=[],ADDRS=[],ce=null,ae=null;
 
 $$('#nav a').forEach(a=>a.onclick=()=>{$$('#nav a').forEach(x=>x.classList.toggle('on',x==a));$$('.pg').forEach(p=>p.classList.toggle('on',p.id==a.dataset.p))});
@@ -142,17 +145,23 @@ function lines(arr){const lv=$('#lv').value,q=$('#q').value.toLowerCase();
 
 $('#n').oninput=()=>{$('#nr').value=$('#n').value;preflight()};
 $('#nr').oninput=()=>{$('#n').value=$('#nr').value;preflight()};
-function preflight(){const n=+$('#n').value||0,cd=val('cd'),ad=val('ad');
+function preflight(){const n=+$('#n').value||0,cd=val('cd'),ad=val('ad'),px=val('px'),pb=Math.max(1,+$('#pb').value||1);
  $('#cdn').hidden=cd!='single';
- const rows=[['Cards',cd=='single'?1:n,R.cards.length],['Addresses',ad=='single'?1:n,R.addresses.length]];
+ const br=n?Math.ceil(n/pb):0,P=+R.proxies||0;
+ $('#pbn').textContent=n?`${n} requests at ${pb} per browser = ${br} browser${br==1?'':'s'}.`:'';
+ $('#pxn').textContent=px=='none'?`${P} prox${P==1?'y':'ies'} loaded. Not used for this run.`:px=='single'?`${P} proxies loaded. The first one is used for every task.`:`${P} proxies loaded. Tasks take them in turn, starting again from the first when they run out.`;
+ const rot=(have,single)=>single||have>=n?'':have>0?' (rotated)':'';
+ const rows=[['Cards',1,R.cards.length,rot(R.cards.length,cd=='single')],['Addresses',1,R.addresses.length,rot(R.addresses.length,ad=='single')]];
+ if(px!='none')rows.push(['Proxies',1,P,rot(P,px=='single')]);
  let bad=n<1||!$('#prod').value;
- $('#pf').innerHTML='<h3>Preflight</h3>'+rows.map(([k,need,have])=>{const ok=have>=need;if(!ok)bad=true;
-  return `<div><span>${k}: need ${need}, have ${have}</span><span class="b ${ok?'ok':'er'}">${ok?'OK':'short '+(need-have)}</span></div>`}).join('');
+ $('#pf').innerHTML='<h3>Preflight</h3>'+rows.map(([k,need,have,note])=>{const ok=have>=need;if(!ok)bad=true;
+  return `<div><span>${k}: need ${need}, have ${have}${note}</span><span class="b ${ok?'ok':'er'}">${ok?'OK':'none loaded'}</span></div>`}).join('')+`<div><span>Browsers to open</span><span class="b">${br}</span></div>`;
  $('#go').disabled=bad||$('#st').dataset.run=='1';
  if(optErr)$('#msg').textContent=optErr}
-$$('input[name=cd],input[name=ad]').forEach(e=>e.addEventListener('input',preflight));
+$('#pb').oninput=preflight;
+$$('input[name=cd],input[name=ad],input[name=px]').forEach(e=>e.addEventListener('input',preflight));
 
-$('#go').onclick=async()=>{const body={product:$('#prod').value,task_count:+$('#n').value,proxy_mode:'none',card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked};
+$('#go').onclick=async()=>{const body={product:$('#prod').value,task_count:+$('#n').value,proxy_mode:val('px'),per_browser:+$('#pb').value||10,card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked};
  const r=await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
  $('#msg').textContent=r.ok?`Started ${d.name} x ${d.tasks} tasks.`:'Could not start: '+(d.detail||r.status)};
 $('#halt').onclick=async()=>{if(confirm('Stop all tasks?')){await j('/api/stop',{method:'POST'});$('#msg').textContent='Stop signal sent.'}};
@@ -168,6 +177,7 @@ async function loadRes(){R=await j('/api/resources');
  const [c,a]=await Promise.all([j('/api/cards'),j('/api/addresses')]);
  CARDS=c.cards;ADDRS=a.addresses;
  $('#h-cd').textContent=`Cards (${CARDS.length})`;$('#h-ad').textContent=`Addresses (${ADDRS.length})`;
+ const pu=$('#up-proxies');if(pu&&!pu.dataset.m)pu.textContent=`${R.proxies} loaded (details are hidden)`;
  renderCards();renderAddrs();preflight()}
 
 function renderCards(){
@@ -239,11 +249,25 @@ function now(t){const i=t.cells.findIndex(c=>c=='cur'||c=='bad');
  if(t.status=='failed')return['bad',i>=0?'Failed: '+STEPS[i]:'Failed'];
  return['cur',i>=0?STEPS[i]:'Starting'] }
 
+const SEL=new Set();
+function renderRetry(fl,idle){const b=$('#rtry');
+ if(!fl.length||!idle){b.style.display='none';b.innerHTML='';return}
+ b.style.display='flex';
+ b.innerHTML=`<b style="color:var(--er)">${fl.length} task${fl.length>1?'s':''} failed.</b> Retry them to complete the orders: `+
+  `<button class="p" id="rt-all">Retry all failed (${fl.length})</button><button id="rt-sel" ${SEL.size?'':'disabled'}>Retry selected (${SEL.size})</button><button id="rt-pick">${SEL.size==fl.length?'Clear selection':'Select all failed'}</button><span class="note" id="rt-msg"></span>`;
+ const go=async ids=>{const r=await fetch('/api/retry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tasks:ids})});const d=await r.json();
+  $('#rt-msg').textContent=r.ok?`Retrying ${d.retrying.length} task(s)...`:'Could not retry: '+(d.detail||r.status);if(r.ok){SEL.clear();setTimeout(poll,800)}};
+ $('#rt-all').onclick=()=>go(fl);$('#rt-sel').onclick=()=>go([...SEL]);
+ $('#rt-pick').onclick=()=>{SEL.size==fl.length?SEL.clear():fl.forEach(i=>SEL.add(i));renderRetry(fl,idle);$$('#rt input[data-sel]').forEach(x=>x.checked=SEL.has(x.dataset.sel))}}
 function renderTasks(){
  const c={success:0,running:0,failed:0,waiting:0};T.forEach(t=>c[t.status]++);
  $('#cnt').innerHTML=`<span class="b ok">Success ${c.success}</span> <span class="b ac">Running ${c.running}</span> <span class="b er">Failed ${c.failed}</span> <span class="b">Waiting ${c.waiting}</span>`;
  $('#sum').innerHTML=`<span class="b">${T.length} tasks</span>`;
- $('#rt').innerHTML='<tr><th>Task</th><th>Status</th><th>Now</th><th>Evidence</th></tr>'+T.map(t=>`<tr><td>${t.id}</td><td>${badge(t.status)}</td><td>${esc(now(t)[1])}</td><td>${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">PDF</a> `:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Screenshot</a>`:''}</td></tr>`).join('');
+ const fl=T.filter(t=>t.status=='failed').map(t=>t.id);SEL.forEach(i=>{if(!fl.includes(i))SEL.delete(i)});
+ const idle=$('#st').dataset.run!='1';
+ $('#rt').innerHTML='<tr><th></th><th>Task</th><th>Status</th><th>Now</th><th>Evidence</th></tr>'+T.map(t=>`<tr><td>${t.status=='failed'&&idle?`<input type="checkbox" data-sel="${t.id}" ${SEL.has(t.id)?'checked':''}>`:''}</td><td>${t.id}</td><td>${badge(t.status)}</td><td>${esc(now(t)[1])}</td><td>${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">PDF</a> `:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Screenshot</a>`:''}</td></tr>`).join('');
+ $$('#rt input[data-sel]').forEach(b=>b.onchange=()=>{b.checked?SEL.add(b.dataset.sel):SEL.delete(b.dataset.sel);renderRetry(fl,idle)});
+ renderRetry(fl,idle);
  $('#fl').innerHTML=[['all','All '+T.length],['success','Success '+c.success],['running','Running '+c.running],['failed','Failed '+c.failed],['waiting','Waiting '+c.waiting]].map(([k,l])=>`<button data-f="${k}" ${filter==k?'class="p"':''}>${l}</button>`).join('');
  $$('#fl button').forEach(b=>b.onclick=()=>{filter=b.dataset.f;open=null;renderGrid()});
  renderGrid();renderReports()}
