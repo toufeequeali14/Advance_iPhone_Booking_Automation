@@ -8,6 +8,8 @@ Main automation orchestrator for iPhone pre-orders.
 - Failure screenshots and PDF receipt on success
 - Page-closure diagnostics (close / crash / popup / browser disconnect)
 - Closure-aware error handling (never swallows "target closed" errors)
+- Event-driven waits: every step acts the moment its element is ready
+  instead of sleeping for a fixed time
 """
 
 import asyncio
@@ -40,6 +42,45 @@ logger = setup_global_logger("app")
 pdf_generator = PDFReportGenerator(output_dir="reports/pdf")
 
 SPINNER_SELECTOR = '.waitindicator, [aria-busy="true"]'
+
+# Tiny pause handed to ElementFinder after a click (it already waits for the
+# element itself). Raise it if a click ever lands before the page re-renders.
+FAST = 0.1
+
+# Checkout buttons on the bag page (CSS only, so they can be combined)
+CHECKOUT_CSS = (
+    "#shoppingCart\\.actions\\.navCheckout, "
+    "#shoppingCart\\.actions\\.navCheckoutOtherPayments, "
+    "button[data-autom='checkout']"
+)
+REVIEW_BAG_CSS = (
+    "button[data-autom='review-bag'], a[data-autom='review-bag'], "
+    "button[data-autom='add-to-cart-header-dropdown-review-bag'], "
+    "button:has-text('Review Bag')"
+)
+GUEST_CSS = (
+    "button[data-autom='guest-checkout-btn'], button[data-autom='guest-checkout'], "
+    "#signIn\\.guestContinue, button:has-text('Continue as Guest'), "
+    "button:has-text('以訪客身分繼續')"
+)
+FULFILLMENT_CSS = "button[data-autom='fulfillment-continue-button']"
+DELIVERY_CSS = 'button.rc-segmented-control-button:has-text("I’d like it delivered")'
+FIRST_NAME_CSS = "[data-autom='form-field-firstName']"
+REVIEW_ORDER_CSS = (
+    'button[data-autom="continue-button-review"], '
+    "#rs-checkout-continue-button-bottom, "
+    'button:has-text("Review Your Order"), '
+    'button:has-text("檢視訂單")'
+)
+PLACE_ORDER_CSS = (
+    'button[data-autom="place-order-button"], '
+    'button[data-autom="continue-button-placeOrder"], '
+    '[data-autom="continue-button-placeOrder"], '
+    'button:has-text("Place Your Order"), '
+    'button:has-text("提交訂單"), '
+    'button:has-text("下訂單"), '
+    'button:has-text("Place Order")'
+)
 
 
 class iPhoneAutomation:
@@ -118,7 +159,7 @@ class iPhoneAutomation:
             raise exc
 
     async def _visible(self, locator, timeout: int = 3000) -> bool:
-        """Real visibility wait (Playwright's is_visible ignores timeouts)."""
+        """Wait for a locator to become visible; returns as soon as it does."""
         try:
             await locator.wait_for(state="visible", timeout=timeout)
             return True
@@ -126,7 +167,31 @@ class iPhoneAutomation:
             self._raise_if_closed(e)
             return False
 
+    async def _wait_any(self, selector: str, timeout: int = 10000, state: str = "visible"):
+        """Wait until the first of several comma-separated CSS selectors
+        reaches `state`. Returns the locator, or None on timeout."""
+        loc = self.page.locator(selector).first
+        try:
+            await loc.wait_for(state=state, timeout=timeout)
+            return loc
+        except Exception as e:
+            self._raise_if_closed(e)
+            return None
+
+    async def _wait_checked(self, radio, timeout: int = 3000) -> bool:
+        """Poll a radio/checkbox until it is checked (returns immediately when it is)."""
+        deadline = time.time() + timeout / 1000
+        while time.time() < deadline:
+            try:
+                if await radio.is_checked():
+                    return True
+            except Exception as e:
+                self._raise_if_closed(e)
+            await asyncio.sleep(0.05)
+        return False
+
     async def _wait_spinners(self, timeout: int = 5000):
+        """Returns at once when no spinner is showing."""
         try:
             await self.page.wait_for_selector(
                 SPINNER_SELECTOR, state="hidden", timeout=timeout
@@ -215,7 +280,7 @@ class iPhoneAutomation:
             self.order_result["pdf_report_path"] = pdf_path
 
             logger.info("=" * 70)
-            logger.info("✅ AUTOMATION COMPLETED SUCCESSFULLY")
+            logger.info(f"✅ AUTOMATION COMPLETED SUCCESSFULLY in {duration}s")
             logger.info(f"📄 Report saved to: {pdf_path}")
             logger.info("=" * 70)
 
@@ -294,20 +359,13 @@ class iPhoneAutomation:
         product = PRODUCT_REGISTRY[product_lower]
 
         logger.info(f"   Navigating to: {product['url']}")
-        await self.page.goto(product["url"], wait_until="networkidle")
-        await asyncio.sleep(2)
+        # domcontentloaded, not networkidle: Apple pages never go fully idle
+        await self.page.goto(product["url"], wait_until="domcontentloaded")
 
         data_autom_id = product["data_autom"]
         logger.info(
             f"   Targeting product card CTA for '{product['name']}' ({data_autom_id})..."
         )
-
-        candidate_selectors = [
-            f'a[data-autom="{data_autom_id}"]',
-            f'button[data-autom="{data_autom_id}"]',
-            f'[data-autom="{data_autom_id}"]',
-            f'a.rf-hcard-cta[data-autom="{data_autom_id}"]',
-        ]
 
         clicked = False
 
@@ -317,28 +375,30 @@ class iPhoneAutomation:
             href = None
             try:
                 anchor = self.page.locator(f'a[data-autom="{data_autom_id}"]').first
-                await anchor.wait_for(state="attached", timeout=8000)
+                await anchor.wait_for(state="attached", timeout=15000)
                 href = await anchor.get_attribute("href")
             except Exception as e:
                 self._raise_if_closed(e)
                 logger.warning(f"   Could not read card link: {e}")
             if href:
                 logger.info(f"   Opening product link: {href}")
-                await self.page.goto(href, wait_until="networkidle")
+                await self.page.goto(href, wait_until="domcontentloaded")
                 clicked = True
 
-        for sel in ([] if clicked else candidate_selectors):
-            try:
-                locator = self.page.locator(sel).first
-                if await self._visible(locator, 3000):
-                    await locator.scroll_into_view_if_needed()
-                    await locator.click(force=True)
+        if not clicked:
+            card = await self._wait_any(
+                f'a[data-autom="{data_autom_id}"], button[data-autom="{data_autom_id}"]',
+                15000,
+            )
+            if card is not None:
+                try:
+                    await card.scroll_into_view_if_needed()
+                    await card.click(force=True)
                     clicked = True
-                    logger.info(f"   ✅ Clicked product card using selector: {sel}")
-                    break
-            except Exception as e:
-                self._raise_if_closed(e)
-                continue
+                    logger.info("   ✅ Clicked product card")
+                except Exception as e:
+                    self._raise_if_closed(e)
+                    logger.warning(f"   Card click failed: {e}")
 
         if not clicked:
             product_selector = ProductSelectors.build_product_selector(data_autom_id)
@@ -346,7 +406,7 @@ class iPhoneAutomation:
                 xpath=product_selector.xpath,
                 regex_pattern=product_selector.regex_pattern,
                 description=f"Product: {product['name']}",
-                delay_after_click=2,
+                delay_after_click=FAST,
             )
             clicked = result.found
 
@@ -356,7 +416,7 @@ class iPhoneAutomation:
             logger.warning(
                 f"   ⚠️ CTA click missed, navigating directly to: {target_url}"
             )
-            await self.page.goto(target_url, wait_until="networkidle")
+            await self.page.goto(target_url, wait_until="domcontentloaded")
 
         expected = product.get("url_contains")
         if expected and expected not in self.page.url:
@@ -399,10 +459,9 @@ class iPhoneAutomation:
 
         method = "locator"
         try:
-            await label.wait_for(state="visible", timeout=8000)
+            await label.wait_for(state="visible", timeout=15000)
             await label.scroll_into_view_if_needed()
             await label.click(force=True)
-            await asyncio.sleep(self._random_delay())
         except Exception as e:
             self._raise_if_closed(e)
             logger.warning(f"   Direct size click failed ({e}); trying finder...")
@@ -412,16 +471,11 @@ class iPhoneAutomation:
                 xpath=size_selector.xpath,
                 regex_pattern=size_selector.regex_pattern,
                 description=f"Size: {size_code}",
-                delay_after_click=self._random_delay(),
+                delay_after_click=FAST,
             )
 
         # Verify: a wrong size means ordering the wrong phone.
-        checked = False
-        try:
-            checked = await radio.is_checked()
-        except Exception as e:
-            self._raise_if_closed(e)
-        if not checked:
+        if not await self._wait_checked(radio, 3000):
             raise Exception(f"Size {size_code} is not selected after click ({method})")
 
         logger.info(f"✅ Size selected and verified: {size_code} ({method})")
@@ -443,7 +497,7 @@ class iPhoneAutomation:
             xpath=color_selector.xpath,
             regex_pattern=color_selector.regex_pattern,
             description=f"Color: {color_code}",
-            delay_after_click=self._random_delay(),
+            delay_after_click=FAST,
         )
 
         if not result.found:
@@ -468,7 +522,7 @@ class iPhoneAutomation:
             xpath=storage_selector.xpath,
             regex_pattern=storage_selector.regex_pattern,
             description=f"Storage: {storage_code}",
-            delay_after_click=self._random_delay(),
+            delay_after_click=FAST,
         )
 
         if not result.found:
@@ -486,6 +540,13 @@ class iPhoneAutomation:
 
         tradein_option = self.config.options.trade_in.value
         logger.info(f"   Trade-in option requested: {tradein_option}")
+
+        # Click as soon as the trade-in question is on the page
+        await self._wait_any(
+            'input[data-autom="choose-noTradeIn"], input[data-autom="choose-tradeIn"]',
+            10000,
+            state="attached",
+        )
 
         try:
             clicked = await self.page.evaluate(
@@ -536,7 +597,9 @@ class iPhoneAutomation:
                     f"✅ 'No Trade-In' option selected via visual element click: {tradein_option}"
                 )
                 self.order_result["tradein_selected"] = tradein_option
-                await asyncio.sleep(2.0)
+                await self._wait_checked(
+                    self.page.locator(f'input[data-autom="{tradein_option}"]').first, 3000
+                )
                 return
         except Exception as e:
             self._raise_if_closed(e)
@@ -547,7 +610,7 @@ class iPhoneAutomation:
             xpath=tradein_selector.xpath,
             regex_pattern=tradein_selector.regex_pattern,
             description=f"Trade-in: {tradein_option}",
-            delay_after_click=2.0,
+            delay_after_click=FAST,
         )
 
         if not result.found:
@@ -555,11 +618,11 @@ class iPhoneAutomation:
 
         logger.info(f"✅ Trade-in step processed: {tradein_option}")
         self.order_result["tradein_selected"] = tradein_option
-        await asyncio.sleep(2.0)
 
     # ------------------------------------------------------------------
     # Step 5: AppleCare
     # ------------------------------------------------------------------
+
     async def _step_select_applecare(self):
         logger.info("\n📍 STEP 5: Select AppleCare Option")
         self._ensure_alive("step 5")
@@ -657,20 +720,20 @@ class iPhoneAutomation:
             if await no_applecare.count() > 0 and not await no_applecare.first.is_checked():
                 logger.info("   Enforcing 'No AppleCare' radio selection...")
                 await no_applecare.first.check(force=True)
-                await asyncio.sleep(0.5)
         except Exception as e:
             self._raise_if_closed(e)
             logger.debug(f"   AppleCare pre-check bypassed: {e}")
 
+        # Price/config spinners; returns at once when none is showing
         await self._wait_spinners(4000)
 
-        # Primary: the finder strategy (known to work)
+        # Primary: the finder strategy (known to work). It waits for the button.
         add_to_cart_selector = ActionSelectors.build_add_to_cart_selector()
         result = await self.finder.find_and_click(
             xpath=add_to_cart_selector.xpath,
             regex_pattern=add_to_cart_selector.regex_pattern,
             description="Add to Bag Button",
-            delay_after_click=3.0,
+            delay_after_click=0,
         )
 
         if result.found:
@@ -686,7 +749,7 @@ class iPhoneAutomation:
 
         clicked = False
         try:
-            if await self._visible(add_btn, 3000):
+            if await self._visible(add_btn, 5000):
                 try:
                     handle = await add_btn.element_handle()
                     await self.page.wait_for_function(
@@ -728,29 +791,24 @@ class iPhoneAutomation:
             raise Exception("Failed to click 'Add to Bag' button after all retries")
 
         self.order_result["button_type"] = "buy"
-        await asyncio.sleep(2.5)
 
     # ------------------------------------------------------------------
-    # Step 7: Proceed to checkout (restored working logic)
+    # Step 7: Proceed to checkout
     # ------------------------------------------------------------------
     async def _step_proceed_checkout(self):
         logger.info("\n📍 STEP 7: Proceed to Checkout (Bag -> Checkout)")
         self._ensure_alive("step 7")
 
-        await asyncio.sleep(2.0)
-        await self._wait_spinners(5000)
+        # Wait for whichever shows up first after Add to Bag: the Review Bag
+        # overlay button or the Check Out button itself.
+        await self._wait_any(f"{REVIEW_BAG_CSS}, {CHECKOUT_CSS}", 15000)
 
-        # Optional 'Review Bag' overlay button
+        review_btn = self.page.locator(REVIEW_BAG_CSS).first
         try:
-            review_btn = self.page.locator(
-                "button[data-autom='review-bag'], a[data-autom='review-bag'], "
-                "button[data-autom='add-to-cart-header-dropdown-review-bag'], "
-                "button:has-text('Review Bag')"
-            ).first
-            if await self._visible(review_btn, 3000):
+            if await review_btn.is_visible():
                 await review_btn.click(force=True)
                 logger.info("   ✅ Clicked 'Review Bag' button")
-                await asyncio.sleep(2.5)
+                await self._wait_any(CHECKOUT_CSS, 10000)
         except Exception as e:
             self._raise_if_closed(e)
             logger.debug(f"   Review bag overlay check skipped: {e}")
@@ -760,7 +818,7 @@ class iPhoneAutomation:
             xpath=proceed_selector.xpath,
             regex_pattern=proceed_selector.regex_pattern,
             description="Standard Check Out Button",
-            delay_after_click=2.5,
+            delay_after_click=0,
         )
 
         if result.found:
@@ -800,48 +858,29 @@ class iPhoneAutomation:
         self.order_result["proceed_checkout"] = True
 
     # ------------------------------------------------------------------
-    # Step 8: Guest checkout (restored working logic)
+    # Step 8: Guest checkout
     # ------------------------------------------------------------------
     async def _step_guest_checkout(self):
         logger.info("\n📍 STEP 8: Guest Checkout")
         self._ensure_alive("step 8")
 
-        await asyncio.sleep(2.0)
+        # Wait for whichever appears first: guest button or the shipping step
+        appeared = await self._wait_any(
+            f"{GUEST_CSS}, {FIRST_NAME_CSS}, {FULFILLMENT_CSS}, {DELIVERY_CSS}", 20000
+        )
+        if appeared is None:
+            logger.warning("   Neither guest button nor checkout form appeared in 20s")
 
-        # Wait for whichever appears first: guest button or the shipping form
+        guest = self.page.locator(GUEST_CSS).first
         try:
-            await self.page.locator(
-                "button[data-autom='guest-checkout-btn'], button[data-autom='guest-checkout'], "
-                "#signIn\\.guestContinue, [data-autom='form-field-firstName'], "
-                "[data-autom='fulfillment-continue-button']"
-            ).first.wait_for(state="visible", timeout=15000)
+            if await guest.is_visible():
+                await guest.click(force=True)
+                logger.info("✅ Guest checkout clicked")
+            else:
+                logger.info("   No guest button shown; already on the delivery step")
         except Exception as e:
             self._raise_if_closed(e)
-            logger.warning("   Neither guest button nor checkout form appeared in 15s")
-
-        guest_selector = ActionSelectors.build_guest_checkout_selector()
-        result = await self.finder.find_and_click(
-            xpath=guest_selector.xpath,
-            regex_pattern=guest_selector.regex_pattern,
-            description="Guest Checkout Button",
-            delay_after_click=2.5,
-        )
-
-        if not result.found:
-            fallback = self.page.locator(
-                "button[data-autom='guest-checkout-btn'], button[data-autom='guest-checkout'], "
-                "#signIn\\.guestContinue, button:has-text('Continue as Guest'), "
-                "button:has-text('以訪客身分繼續')"
-            ).first
-            if await self._visible(fallback, 3000):
-                await fallback.click(force=True)
-                logger.info("✅ Guest checkout clicked via locator fallback")
-            else:
-                logger.warning(
-                    "⚠️ Guest checkout button not found; assuming already on delivery step"
-                )
-        else:
-            logger.info("✅ Guest checkout selected")
+            logger.warning(f"   Guest click failed: {e}")
 
         self.order_result["guest_checkout"] = True
 
@@ -859,35 +898,33 @@ class iPhoneAutomation:
         except Exception as e:
             self._raise_if_closed(e)
 
+        delivery_btn = self.page.locator(DELIVERY_CSS).first
+        ful_locator = self.page.locator(FULFILLMENT_CSS).first
+        first_name_input = self.page.locator(FIRST_NAME_CSS).first
+
+        # Whichever stage of the delivery step is showing first
+        await self._wait_any(f"{DELIVERY_CSS}, {FULFILLMENT_CSS}, {FIRST_NAME_CSS}", 20000)
+
         # Delivery method
         try:
-            delivery_btn = self.page.locator(
-                'button.rc-segmented-control-button:has-text("I’d like it delivered")'
-            ).first
-            if await self._visible(delivery_btn, 5000):
+            if await delivery_btn.is_visible():
                 await delivery_btn.click()
                 logger.info("   ✅ Selected 'I’d like it delivered'")
-                await asyncio.sleep(self._random_delay())
+                await self._wait_any(f"{FULFILLMENT_CSS}, {FIRST_NAME_CSS}", 10000)
         except Exception as e:
             self._raise_if_closed(e)
             logger.debug(f"   Delivery method button check skipped: {e}")
 
-        # Fulfillment continue
-        ful_locator = self.page.locator(
-            "xpath=//button[@data-autom='fulfillment-continue-button']"
-        ).first
+        # Fulfillment continue (only when the form is not already open)
         try:
-            if await self._visible(ful_locator, 5000):
+            if not await first_name_input.is_visible() and await ful_locator.is_visible():
                 await ful_locator.click()
                 logger.info("   ✅ Clicked 'Continue to Shipping Address'")
-                await asyncio.sleep(self._random_delay())
         except Exception as e:
             self._raise_if_closed(e)
             logger.debug(f"   Fulfillment continue button click skipped: {e}")
 
-        first_name_input = self.page.locator('[data-autom="form-field-firstName"]').first
         logger.info("   Waiting for shipping address form inputs to load...")
-
         try:
             await first_name_input.wait_for(state="visible", timeout=15000)
         except Exception as e:
@@ -895,23 +932,17 @@ class iPhoneAutomation:
             logger.warning(
                 "   ⚠️ Form fields delayed, retrying fulfillment continue button click..."
             )
-            if await self._visible(ful_locator, 3000):
+            if await ful_locator.is_visible():
                 await ful_locator.click()
             await first_name_input.wait_for(state="visible", timeout=15000)
 
         logger.info("   Filling shipping address fields...")
         await first_name_input.fill(shipping.firstName)
-        await asyncio.sleep(self._random_delay())
-
         await self.page.locator('[data-autom="form-field-lastName"]').fill(shipping.lastName)
-        await asyncio.sleep(self._random_delay())
-
         await self.page.locator('[data-autom="form-field-street"]').fill(shipping.street)
-        await asyncio.sleep(self._random_delay())
 
         if shipping.street2:
             await self.page.locator('[data-autom="form-field-street2"]').fill(shipping.street2)
-            await asyncio.sleep(self._random_delay())
 
         if shipping.isBusinessAddress:
             try:
@@ -921,7 +952,6 @@ class iPhoneAutomation:
                 )
                 if await self._visible(biz_checkbox, 3000):
                     await biz_checkbox.click()
-                    await asyncio.sleep(self._random_delay())
             except Exception as e:
                 self._raise_if_closed(e)
                 logger.debug(f"   Business address checkbox skipped: {e}")
@@ -931,16 +961,14 @@ class iPhoneAutomation:
         )
         await email_field.wait_for(state="visible", timeout=7000)
         await email_field.click()
-        await email_field.press_sequentially(shipping.email, delay=60)
+        # typed key by key so the page's reactive validation fires
+        await email_field.press_sequentially(shipping.email, delay=15)
         await email_field.press("Tab")
-        await asyncio.sleep(self._random_delay())
 
         await self.page.locator('[data-autom="form-field-mobilePhone"]').fill(shipping.mobilePhone)
-        await asyncio.sleep(self._random_delay())
 
         await self.page.locator('[data-autom="shipping-continue-button"]').click()
         logger.info("✅ Shipping address submitted successfully")
-        await asyncio.sleep(self._random_delay())
 
     # ------------------------------------------------------------------
     # Step 10: Payment
@@ -950,32 +978,31 @@ class iPhoneAutomation:
         self._ensure_alive("step 10")
 
         payment = self.config.payment
+        card_radio = self.page.locator(
+            'label[for="checkout.billing.billingoptions.credit"]'
+        ).first
+        card_num_input = self.page.locator('[data-autom="card-number-input"]')
+
+        # The payment step is ready when the card radio or the number field shows
+        await self._wait_any(
+            'label[for="checkout.billing.billingoptions.credit"], [data-autom="card-number-input"]',
+            20000,
+        )
 
         try:
-            card_radio = self.page.locator(
-                'label[for="checkout.billing.billingoptions.credit"]'
-            ).first
-            await card_radio.wait_for(state="visible", timeout=7000)
-            await card_radio.click()
-            await asyncio.sleep(self._random_delay())
+            if not await card_num_input.is_visible() and await card_radio.is_visible():
+                await card_radio.click()
         except Exception as e:
             self._raise_if_closed(e)
             logger.warning(f"   ⚠️ Could not select credit card radio, continuing: {e}")
 
-        card_num_input = self.page.locator('[data-autom="card-number-input"]')
         await card_num_input.wait_for(state="visible", timeout=10000)
         await card_num_input.fill(payment.cardNumber)
-        await asyncio.sleep(self._random_delay())
-
         await self.page.locator('[data-autom="expiration-input"]').fill(payment.expiration)
-        await asyncio.sleep(self._random_delay())
-
         await self.page.locator('[data-autom="security-code-input"]').fill(payment.cvv)
-        await asyncio.sleep(self._random_delay())
 
         try:
             await self.page.locator('[data-autom="shippingAddressCheckbox"]').check(force=True)
-            await asyncio.sleep(self._random_delay())
         except Exception as e:
             self._raise_if_closed(e)
             logger.debug(f"   Shipping address checkbox check skipped: {e}")
@@ -989,35 +1016,26 @@ class iPhoneAutomation:
         logger.info("\n📍 STEP 11: Review and Place Order")
         self._ensure_alive("step 11")
 
-        # 11a: settle spinners, blur CVV to commit validation
+        # 11a: let validation settle, blur CVV to commit it
         await self._wait_spinners(5000)
         try:
             await self.page.locator('[data-autom="security-code-input"]').blur()
         except Exception as e:
             self._raise_if_closed(e)
 
-        # 11b: click "Review Your Order"
+        # 11b: click "Review Your Order" as soon as it is visible
         logger.info("   Clicking 'Review Your Order' button...")
-        review_selectors = [
-            'button[data-autom="continue-button-review"]',
-            "#rs-checkout-continue-button-bottom",
-            'button:has-text("Review Your Order")',
-            'button:has-text("檢視訂單")',
-        ]
+        review_btn = await self._wait_any(REVIEW_ORDER_CSS, 10000)
 
         review_clicked = False
-        for sel in review_selectors:
+        if review_btn is not None:
             try:
-                btn = self.page.locator(sel).first
-                if await self._visible(btn, 3000):
-                    await btn.scroll_into_view_if_needed()
-                    await btn.click(force=True)
-                    review_clicked = True
-                    logger.info(f"   ✅ Clicked review continue button using selector: {sel}")
-                    break
+                await review_btn.scroll_into_view_if_needed()
+                await review_btn.click(force=True)
+                review_clicked = True
+                logger.info("   ✅ Clicked review continue button")
             except Exception as e:
                 self._raise_if_closed(e)
-                continue
 
         if not review_clicked:
             review_clicked = await self.page.evaluate(
@@ -1031,32 +1049,14 @@ class iPhoneAutomation:
             if not review_clicked:
                 logger.warning("   ⚠️ Review button not clicked; page may already be on review pane")
 
-        # 11c: wait for the review pane transition
+        # 11c: wait for the final button to appear after the review transition
         logger.info("   Waiting for review pane & 'Place Your Order' transition...")
-        await self._wait_spinners(8000)
-
-        place_order_selectors = [
-            'button[data-autom="place-order-button"]',
-            'button[data-autom="continue-button-placeOrder"]',
-            '[data-autom="continue-button-placeOrder"]',
-            'button:has-text("Place Your Order")',
-            'button:has-text("提交訂單")',
-            'button:has-text("下訂單")',
-            'button:has-text("Place Order")',
-            "#rs-checkout-continue-button-bottom",
-        ]
-
-        place_btn_locator = None
-        for sel in place_order_selectors:
-            try:
-                loc = self.page.locator(sel).first
-                await loc.wait_for(state="visible", timeout=7000)
-                place_btn_locator = loc
-                logger.info(f"   Found final 'Place Order' element via: {sel}")
-                break
-            except Exception as e:
-                self._raise_if_closed(e)
-                continue
+        place_btn_locator = await self._wait_any(PLACE_ORDER_CSS, 20000)
+        if place_btn_locator is None:
+            # Same button id as the review step, once it has morphed
+            place_btn_locator = await self._wait_any("#rs-checkout-continue-button-bottom", 5000)
+        if place_btn_locator is not None:
+            logger.info("   Found final 'Place Order' element")
 
         # 11d: click "Place Your Order"
         order_placed = False
@@ -1096,14 +1096,12 @@ class iPhoneAutomation:
         if not order_placed:
             raise Exception("Could not locate or click the final 'Place Order' button.")
 
-        # 11e: capture confirmation
+        # 11e: capture the confirmation the moment the order number appears
         logger.info("   Waiting for order confirmation...")
-        await asyncio.sleep(5.0)
-
         order_number = None
         try:
             order_number_el = self.page.locator('[data-autom="order-number"]').first
-            if await self._visible(order_number_el, 10000):
+            if await self._visible(order_number_el, 30000):
                 order_number = (await order_number_el.text_content() or "").strip()
         except Exception as e:
             self._raise_if_closed(e)
