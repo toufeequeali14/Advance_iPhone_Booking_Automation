@@ -3,10 +3,10 @@ import asyncio, json
 from pathlib import Path
 
 import concurrent_main as cm
+from product_registry import PRODUCT_REGISTRY
 
 cfg = json.loads((Path(__file__).parent / "run_config.json").read_text())
 
-from automation import PRODUCT_REGISTRY
 product = cfg["product"]
 if product not in PRODUCT_REGISTRY:
     raise SystemExit(f"Unknown product {product!r}. Available: {list(PRODUCT_REGISTRY)}")
@@ -27,4 +27,5 @@ asyncio.run(cm.run_concurrent_tasks(
     proxy_pool=proxies,
     card_pool=cards,
     address_pool=addrs,
+    headless=bool(cfg.get("headless", False)),
 ))

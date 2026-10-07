@@ -22,7 +22,8 @@ from user_config import (
     PhoneSize,
     ProxyConfig
 )
-from automation import iPhoneAutomation, PRODUCT_REGISTRY
+from automation import iPhoneAutomation
+from product_registry import PRODUCT_REGISTRY
 from element_finder import setup_logger
 
 logger = setup_logger("multi_runner")
@@ -353,7 +354,8 @@ async def run_concurrent_tasks(
         num_tasks: int,
         proxy_pool: List[ProxyConfig],
         card_pool: List[PaymentCard],
-        address_pool: List[ShippingAddress]
+        address_pool: List[ShippingAddress],
+        headless: bool = False
 ):
     """Launches 'num_tasks' parallel tasks mapped 1:1 with proxies, cards, and addresses."""
     logger.info(f"🚀 Initializing {num_tasks} parallel checkout tasks for '{target_product}'...")
@@ -368,6 +370,7 @@ async def run_concurrent_tasks(
         config.target_product = target_product
 
         # Configure size parameter dynamically
+        # (automation.py takes the real size from the registry's default_size)
         if product_info.get("has_size"):
             config.phone_config.size = PhoneSize.INCH_6_3
         else:
@@ -398,17 +401,35 @@ async def run_concurrent_tasks(
 
         task_configs.append(config)
 
+    # run.sh sets BROWSER_CHANNEL=chrome when Playwright's bundled Chromium is
+    # not available (e.g. macOS 13) and uses the installed Google Chrome instead.
+    browser_channel = os.environ.get("BROWSER_CHANNEL") or None
+
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=False,
+        launch_kwargs = dict(
+            headless=headless,
             args=[
                 "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
                 "--disable-setuid-sandbox"
             ]
         )
+        try:
+            browser = await p.chromium.launch(channel=browser_channel, **launch_kwargs)
+        except Exception as e:
+            # Bundled Chromium is missing (e.g. unsupported on macOS 13):
+            # fall back to the installed Google Chrome automatically.
+            if browser_channel is None and "Executable doesn't exist" in str(e):
+                logger.warning("⚠️ Bundled Chromium not found. Using installed Google Chrome instead.")
+                browser_channel = "chrome"
+                browser = await p.chromium.launch(channel=browser_channel, **launch_kwargs)
+            else:
+                raise
 
-        logger.info(f"✅ Chromium instance running. Spawning {num_tasks} tasks concurrently...")
+        logger.info(
+            f"✅ Browser running ({browser_channel or 'bundled Chromium'}, "
+            f"{'headless' if headless else 'visible'}). Spawning {num_tasks} tasks concurrently..."
+        )
 
         tasks = [
             run_single_task(browser, config)
