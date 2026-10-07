@@ -846,14 +846,14 @@ class iPhoneAutomation:
                 raise Exception("Failed to click standard 'Check Out' button")
             logger.info("✅ 'Check Out' button clicked via JavaScript dispatch")
 
-        # Wait for the navigation to happen on its own; never force a goto
-        # while a click-initiated navigation may still be in flight.
+        # Dynamic wait: Wait for EITHER signIn page elements OR checkout form to load instead of blocking on URL patterns
+        next_page_selector = f"{GUEST_CSS}, {FIRST_NAME_CSS}, {FULFILLMENT_CSS}, {DELIVERY_CSS}"
         try:
-            await self.page.wait_for_url("**/checkout**", timeout=20000)
-            logger.info(f"   Reached checkout: {self.page.url}")
+            await self.page.locator(next_page_selector).first.wait_for(state="attached", timeout=15000)
+            logger.info(f"   Successfully transitioned to target step: {self.page.url}")
         except Exception as e:
             self._raise_if_closed(e)
-            logger.warning(f"   Still on {self.page.url} after checkout click")
+            logger.warning(f"   Target elements did not appear within 15s on {self.page.url}")
 
         self.order_result["proceed_checkout"] = True
 
