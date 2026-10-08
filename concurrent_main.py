@@ -107,6 +107,9 @@ def load_proxies_from_csv(filename: str = "proxies.csv") -> List[ProxyConfig]:
     return proxies
 
 
+CARD_NAMES: Dict[str, str] = {}   # card number -> name on card (4th column of cards.csv)
+
+
 def load_cards_from_csv(filename: str = "cards.csv") -> List[PaymentCard]:
     """Reads payment cards from cards.csv or cards.txt."""
     cards = []
@@ -132,6 +135,8 @@ def load_cards_from_csv(filename: str = "cards.csv") -> List[PaymentCard]:
                     exp = parts[1].strip()
                     cvv = parts[2].strip()
                     cards.append(PaymentCard(cardNumber=card_num, expiration=exp, cvv=cvv))
+                    if len(parts) >= 4 and parts[3].strip():
+                        CARD_NAMES[card_num] = parts[3].strip()
             except Exception as e:
                 logger.error(f"❌ Failed to parse card line '{raw_line}': {e}")
 
@@ -306,8 +311,9 @@ def prompt_address_mode(available_addresses: List[ShippingAddress]) -> List[Ship
 # ===== ORDER RECORDS =====
 
 ORDERS_CSV = Path(__file__).parent / "reports" / "orders.csv"
-ORDER_COLS = ["unique_id", "task_id", "order_number", "product", "color", "storage", "quantity",
-              "card_last4", "customer", "email", "completed_at"]
+ORDER_COLS = ["unique_id", "task_id", "order_number", "tracking_number", "delivery_estimate",
+              "product", "color", "storage", "quantity", "bag_found", "bag_removed", "items_in_bag", "card_name", "card_last4", "card_expiry",
+              "customer", "email", "completed_at"]
 UNIQUE_IDS: Dict[str, str] = {}   # task_id -> unique id of the current run
 TASK_META: Dict[str, Dict[str, Any]] = {}
 
@@ -315,6 +321,13 @@ TASK_META: Dict[str, Dict[str, Any]] = {}
 def record_order(config: UserTaskConfig, result: Dict[str, Any]):
     """Append one row to reports/orders.csv for a successful task."""
     ORDERS_CSV.parent.mkdir(parents=True, exist_ok=True)
+    if ORDERS_CSV.exists():
+        try:
+            header = ORDERS_CSV.read_text(encoding="utf-8").splitlines()[0].split(",")
+        except Exception:
+            header = []
+        if header != ORDER_COLS:  # older layout: keep it aside so rows do not misalign
+            ORDERS_CSV.replace(ORDERS_CSV.with_name(f"orders_old_{time.strftime('%Y%m%d_%H%M%S')}.csv"))
     new = not ORDERS_CSV.exists()
     card = config.payment.cardNumber
     m = TASK_META.get(config.task_id, {})
@@ -322,11 +335,18 @@ def record_order(config: UserTaskConfig, result: Dict[str, Any]):
         "unique_id": UNIQUE_IDS.get(config.task_id, config.task_id),
         "task_id": config.task_id,
         "order_number": result.get("order_number", ""),
+        "tracking_number": result.get("tracking_number", ""),
+        "delivery_estimate": result.get("delivery_estimate", ""),
         "product": PRODUCT_REGISTRY.get(config.target_product, {}).get("name", config.target_product),
         "color": m.get("color", config.phone_config.color.value),
         "storage": m.get("storage", config.phone_config.storage.value),
         "quantity": m.get("quantity", 1),
+        "bag_found": result.get("bag_units_found", ""),
+        "bag_removed": result.get("bag_removed", ""),
+        "items_in_bag": result.get("items_in_bag", ""),
+        "card_name": CARD_NAMES.get(card, ""),
         "card_last4": card[-4:] if card else "",
+        "card_expiry": getattr(config.payment, "expiration", ""),
         "customer": f"{config.shipping_address.firstName} {config.shipping_address.lastName}",
         "email": config.shipping_address.email,
         "completed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -520,11 +540,12 @@ async def run_concurrent_tasks(
 
     async with async_playwright() as p:
         logger.info(f"✅ Starting {len(task_configs)} tasks in {len(groups)} browser(s), up to {per_browser} per browser...")
-        grouped = await asyncio.gather(*[run_group(p, n, g) for n, g in enumerate(groups, 1)], return_exceptions=True)
+        grouped_res = await asyncio.gather(*[run_group(p, n, g) for n, g in enumerate(groups, 1)], return_exceptions=True)
 
-    results = []
-    for g in grouped:
-        results.extend([g] if isinstance(g, Exception) else g)
+    grouped = []
+    for g in grouped_res:
+        grouped.extend([g] if isinstance(g, Exception) else g)
+    results = grouped
 
     logger.info("\n" + "=" * 80)
     logger.info("📊 MULTI-TASK CONCURRENT RESULTS")

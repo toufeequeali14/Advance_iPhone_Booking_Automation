@@ -272,6 +272,9 @@ class iPhoneAutomation:
                 ),
                 "payment_card_ref": f"•••• •••• •••• {card[-4:] if len(card) >= 4 else '****'}",
                 "duration_seconds": duration,
+                "bag_phones_found": self.order_result.get("bag_units_found", ""),
+                "bag_phones_removed": self.order_result.get("bag_removed", ""),
+                "bag_phones_final": self.order_result.get("items_in_bag", ""),
                 "screenshot_path": confirmation_img,
                 "browser_profile": "Playwright-Stealth-Context",
             }
@@ -622,7 +625,6 @@ class iPhoneAutomation:
     # ------------------------------------------------------------------
     # Step 5: AppleCare
     # ------------------------------------------------------------------
-
     async def _step_select_applecare(self):
         logger.info("\n📍 STEP 5: Select AppleCare Option")
         self._ensure_alive("step 5")
@@ -630,7 +632,10 @@ class iPhoneAutomation:
         applecare_option = self.config.options.applecare.value
         logger.info(f"   AppleCare option requested: {applecare_option}")
 
-        await asyncio.sleep(1.5)
+        # AppleCare appears after the trade-in answer; act the moment it is there
+        await self._wait_any(
+            f'input[data-autom="{applecare_option}"]', 10000, state="attached"
+        )
 
         try:
             clicked = await self.page.evaluate(
@@ -686,7 +691,9 @@ class iPhoneAutomation:
             if clicked:
                 logger.info("✅ 'No AppleCare coverage' selected via visual element click")
                 self.order_result["applecare_selected"] = applecare_option
-                await asyncio.sleep(2.5)
+                await self._wait_checked(
+                    self.page.locator(f'input[data-autom="{applecare_option}"]').first, 3000
+                )
                 return
         except Exception as e:
             self._raise_if_closed(e)
@@ -697,7 +704,7 @@ class iPhoneAutomation:
             xpath=applecare_selector.xpath,
             regex_pattern=applecare_selector.regex_pattern,
             description=f"AppleCare: {applecare_option}",
-            delay_after_click=2.5,
+            delay_after_click=FAST,
         )
 
         if not result.found:
@@ -705,7 +712,6 @@ class iPhoneAutomation:
 
         logger.info(f"✅ AppleCare step completed: {applecare_option}")
         self.order_result["applecare_selected"] = applecare_option
-        await asyncio.sleep(2.5)
 
     # ------------------------------------------------------------------
     # Step 6: Add to Bag
@@ -795,6 +801,143 @@ class iPhoneAutomation:
     # ------------------------------------------------------------------
     # Step 7: Proceed to checkout
     # ------------------------------------------------------------------
+    QUANTITY_CSS = (
+        'select[data-autom*="quantity" i], select[id*="quantity" i], '
+        'select[name*="quantity" i], select[data-autom*="qty" i], select[class*="quantity" i]'
+    )
+
+    REMOVE_CSS = (
+        'button[data-autom*="remove" i], button[class*="remove" i], a[class*="remove" i], '
+        'button[aria-label*="remove" i], a[aria-label*="remove" i], [data-autom*="remove" i]'
+    )
+
+    # False: if the bag cannot be checked or cleaned (unexpected page layout), warn and
+    # carry on with the order. True: stop the task instead.
+    BAG_STRICT = False
+
+    def _bag_problem(self, msg: str):
+        if self.BAG_STRICT:
+            raise Exception(msg)
+        logger.warning(f"   ⚠ {msg} - continuing without it")
+        self.order_result["bag_warning"] = msg[:300]
+
+    async def _bag_units(self) -> int:
+        """Total phones in the bag: the sum of every quantity dropdown."""
+        try:
+            return int(await self.page.evaluate(
+                """(css) => [...document.querySelectorAll(css)]
+                       .filter(el => el.getClientRects().length > 0)
+                       .reduce((t, el) => t + (parseInt(el.value, 10) || 0), 0)""",
+                self.QUANTITY_CSS))
+        except Exception as e:
+            self._raise_if_closed(e)
+            return 0
+
+    async def _prune_bag(self):
+        """Remove every bag line that is not this task's phone, keeping the best match."""
+        info = PRODUCT_REGISTRY.get(self.config.target_product.lower(), {})
+        want = {
+            "name": info.get("name", ""),
+            "storage": self.config.phone_config.storage.value,
+            "color": self.config.phone_config.color.value,
+            "selectCss": self.QUANTITY_CSS,
+        }
+        for _ in range(8):
+            n = await self.page.locator(self.QUANTITY_CSS).locator("visible=true").count()
+            if n <= 1:
+                return
+            res = await self.page.evaluate(
+                """(a) => {
+                    const vis = e => e.getClientRects().length > 0;
+                    const sels = [...document.querySelectorAll(a.selectCss)].filter(vis);
+                    const norm = t => (t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+                    const name = norm(a.name);
+                    const nameRx = new RegExp(name + (name.endsWith('max') ? '' : '(?!max)'));
+                    const rows = sels.map(sel => {
+                        let el = sel;
+                        while (el.parentElement && [...el.parentElement.querySelectorAll(a.selectCss)].filter(vis).length === 1) el = el.parentElement;
+                        const text = norm(el.innerText);
+                        let score = 0;
+                        if (nameRx.test(text)) score += 4;
+                        if (text.includes(norm(a.storage))) score += 2;
+                        if (text.includes(norm(a.color))) score += 2;
+                        return {el, score, text: text.slice(0, 80)};
+                    });
+                    const best = Math.max(...rows.map(r => r.score));
+                    const keep = rows.findIndex(r => r.score === best);
+                    const ties = rows.filter(r => r.score === best).length;
+                    if (best < 4) return {ok: false, why: 'no bag line matches ' + a.name, texts: rows.map(r => r.text), html: rows.map(r => r.el.outerHTML.slice(0, 250))};
+                    // identical lines (same phone twice): keep the first, remove the rest
+                    const victim = rows.findIndex((r, i) => i !== keep);
+                    const btn = rows[victim].el.querySelector(a.removeCss);
+                    if (!btn) return {ok: false, why: 'no Remove button found for an extra bag item', texts: rows.map(r => r.text), html: rows.map(r => r.el.outerHTML.slice(0, 250))};
+                    btn.setAttribute('data-aos-remove', '1');
+                    return {ok: true, removed: rows[victim].text, ties};
+                }""",
+                {**want, "removeCss": self.REMOVE_CSS},
+            )
+            if not res.get("ok"):
+                self._bag_problem(f"Could not clean the bag: {res.get('why')} | lines={res.get('texts')} | html={res.get('html')}")
+                return
+            logger.warning(f"   Removing extra bag item: {res.get('removed')}")
+            await self.page.locator('[data-aos-remove="1"]').first.click(force=True)
+            await self._wait_spinners()
+            await self.page.wait_for_timeout(300)
+        self._bag_problem("Could not remove the extra items from the bag")
+
+    async def _set_bag_quantity(self):
+        """Make sure the bag holds exactly the wanted number of phones.
+
+        A repeated Add to Bag raises the quantity of the same line, so a line with too
+        many is set back to the wanted number. Extra lines (other items) are removed,
+        keeping the line that matches this task's phone, color and storage.
+        """
+        qty = int(getattr(self.config.phone_config, "quantity", 1) or 1)
+        sel_all = self.page.locator(self.QUANTITY_CSS).locator("visible=true")
+        await self._wait_any(self.QUANTITY_CSS, 8000 if qty > 1 else 3000)
+        lines = await sel_all.count()
+        found_units = await self._bag_units()
+        self.order_result["bag_lines_found"] = lines
+        self.order_result["bag_units_found"] = found_units
+        logger.info(f"   Bag check: {lines} line(s), {found_units} phone(s) found; wanted {qty}")
+
+        if lines == 0:
+            if qty > 1:
+                raise Exception(
+                    f"Quantity {qty} requested but the bag quantity dropdown was not found "
+                    "(update QUANTITY_CSS in automation.py)"
+                )
+            logger.warning("   Could not check the bag contents (no quantity dropdown found)")
+            self.order_result["items_in_bag"] = 1
+            return
+        if lines > 1:
+            await self._prune_bag()
+            sel_all = self.page.locator(self.QUANTITY_CSS).locator("visible=true")
+            lines = await sel_all.count()
+            if lines != 1:
+                self._bag_problem(f"Bag still shows {lines} quantity boxes after cleaning")
+                sel_all = sel_all.first.locator("xpath=.")
+
+        sel = sel_all.first
+        current = await sel.input_value()
+        if current != str(qty):
+            if current.isdigit() and int(current) > qty:
+                logger.warning(f"   Bag had {current} phones, reducing to {qty}")
+            await sel.select_option(str(qty))
+            await sel.evaluate("(el) => el.dispatchEvent(new Event('change', {bubbles: true}))")
+            await self._wait_spinners()
+            current = await sel.input_value()
+            if current != str(qty):
+                raise Exception(f"Could not set quantity to {qty} (bag shows {current})")
+        final_units = await self._bag_units()
+        removed = max(0, found_units - final_units)
+        self.order_result["bag_removed"] = removed
+        if removed:
+            logger.warning(f"   Removed {removed} extra phone(s) from the bag")
+        logger.info(f"   ✅ Bag holds {final_units} phone(s) (wanted {qty})")
+        self.order_result["quantity"] = qty
+        self.order_result["items_in_bag"] = final_units
+
     async def _step_proceed_checkout(self):
         logger.info("\n📍 STEP 7: Proceed to Checkout (Bag -> Checkout)")
         self._ensure_alive("step 7")
@@ -812,6 +955,8 @@ class iPhoneAutomation:
         except Exception as e:
             self._raise_if_closed(e)
             logger.debug(f"   Review bag overlay check skipped: {e}")
+
+        await self._set_bag_quantity()
 
         proceed_selector = ActionSelectors.build_proceed_selector()
         result = await self.finder.find_and_click(
@@ -846,14 +991,14 @@ class iPhoneAutomation:
                 raise Exception("Failed to click standard 'Check Out' button")
             logger.info("✅ 'Check Out' button clicked via JavaScript dispatch")
 
-        # Dynamic wait: Wait for EITHER signIn page elements OR checkout form to load instead of blocking on URL patterns
-        next_page_selector = f"{GUEST_CSS}, {FIRST_NAME_CSS}, {FULFILLMENT_CSS}, {DELIVERY_CSS}"
+        # Wait for the navigation to happen on its own; never force a goto
+        # while a click-initiated navigation may still be in flight.
         try:
-            await self.page.locator(next_page_selector).first.wait_for(state="attached", timeout=15000)
-            logger.info(f"   Successfully transitioned to target step: {self.page.url}")
+            await self.page.wait_for_url("**/checkout**", timeout=20000)
+            logger.info(f"   Reached checkout: {self.page.url}")
         except Exception as e:
             self._raise_if_closed(e)
-            logger.warning(f"   Target elements did not appear within 15s on {self.page.url}")
+            logger.warning(f"   Still on {self.page.url} after checkout click")
 
         self.order_result["proceed_checkout"] = True
 
@@ -1012,6 +1157,32 @@ class iPhoneAutomation:
     # ------------------------------------------------------------------
     # Step 11: Review and place order
     # ------------------------------------------------------------------
+    async def _capture_delivery_info(self):
+        """Read the delivery estimate (and a tracking number, if one is shown) from the
+        confirmation page. Best effort: it never fails the order."""
+        try:
+            info = await self.page.evaluate(
+                r"""() => {
+                    const txt = (document.body.innerText || '').replace(/\r/g, '');
+                    const lines = txt.split('\n').map(l => l.trim()).filter(Boolean);
+                    const rx = /(deliver|delivery|arrives?|ships?|送達|到貨|送货|發貨|預計)/i;
+                    const out = [];
+                    lines.forEach((l, i) => {
+                        if (rx.test(l) && out.length < 4) {
+                            out.push(l + (lines[i + 1] && lines[i + 1].length < 80 && /\d/.test(lines[i + 1]) && l.length < 60 ? ' ' + lines[i + 1] : ''));
+                        }
+                    });
+                    const t = txt.match(/tracking[^\n]{0,20}?(?:number|no\.?|#)?\s*[:\-]?\s*([A-Z0-9]{8,})/i);
+                    return {delivery: out.join(' | ').slice(0, 300), tracking: t ? t[1] : ''};
+                }"""
+            )
+            self.order_result["delivery_estimate"] = info.get("delivery", "")
+            self.order_result["tracking_number"] = info.get("tracking", "")
+            logger.info(f"   Delivery: {info.get('delivery') or 'not shown on the confirmation page'}")
+        except Exception as e:
+            self._raise_if_closed(e)
+            logger.debug(f"   Could not read delivery info: {e}")
+
     async def _step_place_order(self):
         logger.info("\n📍 STEP 11: Review and Place Order")
         self._ensure_alive("step 11")
@@ -1105,6 +1276,8 @@ class iPhoneAutomation:
                 order_number = (await order_number_el.text_content() or "").strip()
         except Exception as e:
             self._raise_if_closed(e)
+
+        await self._capture_delivery_info()
 
         self.order_result["order_placed"] = True
         self.order_result["order_number"] = order_number or "CONFIRMED_PENDING_PARSING"

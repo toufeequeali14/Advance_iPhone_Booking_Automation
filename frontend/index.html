@@ -131,7 +131,7 @@ a{color:var(--ac)}
 <div class="mu" style="margin:6px 0 0">Click a task to open its log.</div>
 <div class="card" style="margin-top:14px"><h3>System log</h3><pre id="sys"></pre></div></section>
 
-<section class="pg" id="rep"><div class="card"><div class="bar" style="margin-bottom:8px"><h3 style="margin:0">Successful orders <span class="mu" id="ordn"></span></h3><span class="sp"></span><a href="/api/orders.csv" download><button class="p">Download CSV</button></a></div><div style="overflow-x:auto"><table id="ord"></table></div></div><div class="card"><h3>Failures</h3><div class="gal" id="fails"></div></div>
+<section class="pg" id="rep"><div class="card"><div class="bar" style="margin-bottom:8px"><h3 style="margin:0">Successful orders <span class="mu" id="ordn"></span></h3><label class="mu" style="font-size:12px">Per page <select id="ordper"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="sp"></span><a href="/api/orders.csv" download><button class="p">Download CSV</button></a></div><div style="overflow-x:auto"><table id="ord"></table></div><div class="bar" id="ordpg" style="margin:8px 0 0"></div></div><div class="card"><h3>Failures</h3><div class="gal" id="fails"></div></div>
 <div class="card"><h3>Files</h3><div id="files"></div></div>
 <div class="card"><h3>Clear data</h3><div class="bar" style="margin:0"><button class="d" data-clear="logs">Clear logs</button><button class="d" data-clear="pdf">Clear PDFs</button><button class="d" data-clear="screenshots">Clear screenshots</button><button class="d" data-clear="all">Clear everything</button><span class="mu" id="cm"></span></div></div></section>
 </main>
@@ -191,8 +191,13 @@ async function pollMonitor(){try{const m=await j('/api/monitor'),b=$('#mst');
  if(m.state=='monitoring'){const ps=Object.values(m.products||{});b.innerHTML=`<b>Monitoring</b> | checks: ${m.checks}${m.last_check?' | last '+new Date(m.last_check*1000).toLocaleTimeString():''}<br>`+ps.map(p=>`${esc(p.name)}: ${p.available?'<b style="color:var(--ok)">Buy - started</b>':esc((p.actions||[]).join(' | ')||'waiting')}`).join('<br>')+`<br>${esc(m.message||'')}`}
  else if(m.state=='launched')b.innerHTML=`<b style="color:var(--ok)">All products are live. Tasks started.</b>`;
  else b.textContent=''}catch(e){}}
-async function loadOrders(){try{const o=(await j('/api/orders')).orders;$('#ordn').textContent=`(${o.length})`;
- $('#ord').innerHTML='<tr><th>ID</th><th>Order</th><th>Phone</th><th>Color</th><th>Storage</th><th>Qty</th><th>Customer</th><th>Time</th></tr>'+(o.slice().reverse().map(r=>`<tr><td><b>${esc(r.unique_id)}</b></td><td>${esc(r.order_number)}</td><td>${esc(r.product)}</td><td>${esc(r.color)}</td><td>${esc(r.storage)}</td><td>${esc(r.quantity)}</td><td>${esc(r.customer)}</td><td>${esc(r.completed_at)}</td></tr>`).join('')||'<tr><td colspan=8 class="mu">No successful orders yet.</td></tr>')}catch(e){}}
+let ORD=[],ordPage=0;
+async function loadOrders(){try{ORD=(await j('/api/orders')).orders.slice().reverse();renderOrders()}catch(e){}}
+function renderOrders(){const per=+$('#ordper').value||10,pages=Math.max(1,Math.ceil(ORD.length/per));ordPage=Math.min(ordPage,pages-1);
+ const rows=ORD.slice(ordPage*per,ordPage*per+per);$('#ordn').textContent=`(${ORD.length})`;
+ $('#ord').innerHTML='<tr><th>ID</th><th>Order no.</th><th>Tracking</th><th>Delivery</th><th>Phone</th><th>Color</th><th>Storage</th><th>Qty</th><th>Found in bag</th><th>Removed</th><th>In bag</th><th>Card name</th><th>Card</th><th>Customer</th><th>Time</th></tr>'+(rows.map(r=>`<tr><td><b>${esc(r.unique_id)}</b></td><td>${esc(r.order_number)}</td><td>${esc(r.tracking_number||'-')}</td><td>${esc(r.delivery_estimate||'-')}</td><td>${esc(r.product)}</td><td>${esc(r.color)}</td><td>${esc(r.storage)}</td><td>${esc(r.quantity)}</td><td>${esc(r.bag_found||'-')}</td><td>${esc(r.bag_removed||'0')}</td><td>${esc(r.items_in_bag||'-')}</td><td>${esc(r.card_name||'-')}</td><td>•••• ${esc(r.card_last4)} ${esc(r.card_expiry||'')}</td><td>${esc(r.customer)}</td><td>${esc(r.completed_at)}</td></tr>`).join('')||'<tr><td colspan=15 class="mu">No successful orders yet.</td></tr>');
+ $('#ordpg').innerHTML=pages>1?`<button id="op-prev" ${ordPage==0?'disabled':''}>Prev</button><span class="mu">Page ${ordPage+1} of ${pages}</span><button id="op-next" ${ordPage>=pages-1?'disabled':''}>Next</button>`:'';
+ if($('#op-prev')){$('#op-prev').onclick=()=>{ordPage--;renderOrders()};$('#op-next').onclick=()=>{ordPage++;renderOrders()}}}
 $('#halt').onclick=async()=>{if(confirm('Stop all tasks?')){await j('/api/stop',{method:'POST'});$('#msg').textContent='Stop signal sent.'}};
 
 /* ---------- resources: proxies, editable cards and addresses ---------- */
@@ -309,6 +314,7 @@ function renderGrid(){
  $$('.row[data-id]').forEach(r=>{r.onclick=r.oncontextmenu=async e=>{e.preventDefault();const id=r.dataset.id;open=open==id?null:id;buf=[];renderGrid();if(open){buf=(await j(`/api/tasks/${id}/logs`)).lines;paint()}}});
  if(open)paint()}
 function paint(){const p=$('#lg');if(p){p.innerHTML=lines(buf);p.scrollTop=p.scrollHeight}}
+$('#ordper').onchange=()=>{ordPage=0;renderOrders()};
 $('#lv').oninput=$('#q').oninput=paint;
 
 function renderReports(){
