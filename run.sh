@@ -56,14 +56,16 @@ if [ -f "requirements.txt" ]; then
             echo "[ERROR] Failed to install dependencies."
             exit 1
         fi
-        echo "[INFO] Installing Playwright Chromium..."
-        if ! "$PY" -m playwright install chromium; then
-            echo "[WARNING] Playwright browser install failed or Playwright is not in requirements.txt."
-        fi
         cp "requirements.txt" "$STAMP"
     fi
 else
     echo "[WARNING] requirements.txt not found. Skipping package installation."
+fi
+
+# Always make sure the Playwright Chromium browser is installed (quick no-op if present)
+echo "[INFO] Checking Playwright Chromium browser..."
+if ! "$PY" -m playwright install chromium; then
+    echo "[WARNING] Could not install Chromium. Check your internet connection and that playwright is installed."
 fi
 
 echo

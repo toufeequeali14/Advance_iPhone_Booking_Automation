@@ -22,7 +22,8 @@ from user_config import (
     PhoneSize,
     ProxyConfig
 )
-from automation import iPhoneAutomation, PRODUCT_REGISTRY
+from automation import iPhoneAutomation
+from product_registry import PRODUCT_REGISTRY
 from element_finder import setup_logger
 
 logger = setup_logger("multi_runner")
@@ -353,7 +354,10 @@ async def run_concurrent_tasks(
         num_tasks: int,
         proxy_pool: List[ProxyConfig],
         card_pool: List[PaymentCard],
-        address_pool: List[ShippingAddress]
+        address_pool: List[ShippingAddress],
+        headless: bool = False,
+        only_tasks: Optional[List[str]] = None,
+        per_browser: int = 10
 ):
     """Launches 'num_tasks' parallel tasks mapped 1:1 with proxies, cards, and addresses."""
     logger.info(f"🚀 Initializing {num_tasks} parallel checkout tasks for '{target_product}'...")
@@ -368,6 +372,7 @@ async def run_concurrent_tasks(
         config.target_product = target_product
 
         # Configure size parameter dynamically
+        # (automation.py takes the real size from the registry's default_size)
         if product_info.get("has_size"):
             config.phone_config.size = PhoneSize.INCH_6_3
         else:
@@ -398,26 +403,55 @@ async def run_concurrent_tasks(
 
         task_configs.append(config)
 
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=False,
+    # Retry run: keep each task's own card/address/colour, run only the chosen ones.
+    if only_tasks:
+        task_configs = [c for c in task_configs if c.task_id in set(only_tasks)]
+        logger.info(f"🔁 Retrying {len(task_configs)} task(s): {', '.join(c.task_id for c in task_configs)}")
+
+    # run.sh sets BROWSER_CHANNEL=chrome when Playwright's bundled Chromium is
+    # not available (e.g. macOS 13) and uses the installed Google Chrome instead.
+    channel_holder = {"v": os.environ.get("BROWSER_CHANNEL") or None}
+
+    async def open_browser(p):
+        kwargs = dict(
+            headless=headless,
             args=[
                 "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
                 "--disable-setuid-sandbox"
             ]
         )
+        try:
+            return await p.chromium.launch(channel=channel_holder["v"], **kwargs)
+        except Exception as e:
+            # Bundled Chromium is missing (e.g. unsupported on macOS 13):
+            # fall back to the installed Google Chrome automatically.
+            if channel_holder["v"] is None and "Executable doesn't exist" in str(e):
+                logger.warning("⚠️ Bundled Chromium not found. Using installed Google Chrome instead.")
+                channel_holder["v"] = "chrome"
+                return await p.chromium.launch(channel="chrome", **kwargs)
+            raise
 
-        logger.info(f"✅ Chromium instance running. Spawning {num_tasks} tasks concurrently...")
+    per_browser = max(1, int(per_browser or 1))
+    groups = [task_configs[i:i + per_browser] for i in range(0, len(task_configs), per_browser)]
 
-        tasks = [
-            run_single_task(browser, config)
-            for config in task_configs
-        ]
+    async def run_group(p, n, group):
+        browser = await open_browser(p)
+        logger.info(f"🌐 Browser {n}/{len(groups)} open "
+                    f"({channel_holder['v'] or 'bundled Chromium'}, {'headless' if headless else 'visible'}) "
+                    f"with {len(group)} task(s): {group[0].task_id} - {group[-1].task_id}")
+        try:
+            return await asyncio.gather(*[run_single_task(browser, c) for c in group], return_exceptions=True)
+        finally:
+            await browser.close()
 
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+    async with async_playwright() as p:
+        logger.info(f"✅ Starting {len(task_configs)} tasks in {len(groups)} browser(s), up to {per_browser} per browser...")
+        grouped = await asyncio.gather(*[run_group(p, n, g) for n, g in enumerate(groups, 1)], return_exceptions=True)
 
-        await browser.close()
+    results = []
+    for g in grouped:
+        results.extend([g] if isinstance(g, Exception) else g)
 
     logger.info("\n" + "=" * 80)
     logger.info("📊 MULTI-TASK CONCURRENT RESULTS")

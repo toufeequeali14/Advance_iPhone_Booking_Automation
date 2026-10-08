@@ -1,4 +1,4 @@
-import asyncio, csv, json, os, re, signal, subprocess, sys, time
+import asyncio, csv, io, json, os, re, signal, subprocess, sys, threading, time
 from pathlib import Path
 from typing import Literal, Optional
 from fastapi import FastAPI, HTTPException, Request
@@ -27,6 +27,8 @@ BAD = ("ERROR", "CRITICAL")
 
 app = FastAPI(title="AOS dashboard")
 proc: Optional[subprocess.Popen] = None
+retrying: Optional[set] = None  # task ids of the current retry run (None = full run)
+OLD_LOGS = REPORTS / "previous_attempts"
 
 
 def tail(p: Path, n=256_000) -> str:
@@ -60,6 +62,8 @@ def summarize(p: Path, run_active: bool) -> dict:
             cur = max(cur, n)
     order = next((m.group(0) for l in reversed(lines) if (m := ORDER_RX.search(l))), None)
     active = run_active or (time.time() - p.stat().st_mtime) < 30
+    if run_active and retrying is not None and p.stem not in retrying:
+        active = False  # a retry run is going, but not for this task
     reason = errs[-1][-160:] if errs else ""
     if order:
         status = "success"
@@ -157,14 +161,14 @@ def read_rows(name: str):
 @app.get("/api/resources")
 def resources():
     cards = read_rows("cards.csv")
-    proxies = read_rows("proxies.csv")
+    proxies = read_rows("proxies.csv") or read_rows("proxies.txt")
     addrs = read_rows("addresses.csv")
     def last4(r):
         digits = re.sub(r"\D", "", r[0].split(":")[0])
         return digits[-4:]
     return {
         "cards": [last4(r) for r in cards],
-        "proxies": [r[0].split(":")[0] for r in proxies],
+        "proxies": len(proxies),  # count only: proxy details are never sent to the browser
         "addresses": [" ".join(r[:2]) for r in addrs],
     }
 
@@ -189,21 +193,24 @@ def files():
 class RunConfig(BaseModel):
     product: str
     task_count: int
-    proxy_mode: Literal["none", "dedicated", "rotating"] = "dedicated"
+    proxy_mode: Literal["none", "single", "rotating"] = "none"
+    per_browser: int = 10
     card_mode: Literal["per_task", "single"] = "per_task"
     address_mode: Literal["per_task", "single"] = "per_task"
     headless: bool = False
+    retry_tasks: Optional[list] = None
+
+
+class RetryIn(BaseModel):
+    tasks: Optional[list] = None  # None or empty = every failed task
 
 
 def run_active() -> bool:
     return bool(proc and proc.poll() is None)
 
 
-@app.post("/api/start")
-def start(cfg: RunConfig):
+def _launch(cfg: RunConfig):
     global proc
-    if run_active():
-        raise HTTPException(409, "a run is already active")
     try:
         from product_registry import PRODUCT_REGISTRY
     except Exception as e:
@@ -218,6 +225,47 @@ def start(cfg: RunConfig):
         kw["start_new_session"] = True
     proc = subprocess.Popen([sys.executable, "headless_runner.py"], **kw)
     return {"pid": proc.pid, "product": cfg.product, "name": PRODUCT_REGISTRY[cfg.product]["name"], "tasks": cfg.task_count}
+
+
+@app.post("/api/start")
+def start(cfg: RunConfig):
+    global retrying
+    if run_active():
+        raise HTTPException(409, "a run is already active")
+    cfg.retry_tasks = None
+    retrying = None
+    return _launch(cfg)
+
+
+@app.post("/api/retry")
+def retry(body: RetryIn):
+    """Re-run failed tasks only. Each keeps its own card, address and colour."""
+    global retrying
+    if run_active():
+        raise HTTPException(409, "a run is already active")
+    cfg_file = ROOT / "run_config.json"
+    if not cfg_file.exists():
+        raise HTTPException(400, "there is no previous run to retry")
+    cfg = RunConfig(**json.loads(cfg_file.read_text()))
+    logs = {p.stem: p for p in LOGS.rglob("task_*.log")}
+    failed = {i for i, p in logs.items() if summarize(p, False)["status"] == "failed"}
+    ids = [t for t in (body.tasks or sorted(failed)) if t in failed]
+    if not ids:
+        raise HTTPException(400, "no failed tasks to retry")
+    # Keep the old log for reference so the new attempt starts clean.
+    OLD_LOGS.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    for i in ids:
+        try:
+            logs[i].replace(OLD_LOGS / f"{i}_{stamp}.log")
+        except OSError:
+            try:
+                logs[i].write_text("")
+            except OSError:
+                pass
+    cfg.retry_tasks = ids
+    retrying = set(ids)
+    return {**_launch(cfg), "retrying": ids}
 
 
 @app.post("/api/stop")
@@ -251,6 +299,210 @@ async def upload(kind: str, request: Request):
         raise HTTPException(400, "file has no data rows")
     (ROOT / UPLOAD_NAMES[kind]).write_text(text, encoding="utf-8")
     return {"saved_as": UPLOAD_NAMES[kind], "rows": len(rows)}
+
+
+# ---------- editable cards / addresses (cards.csv, addresses.csv) ----------
+# Rows are edited in place by position; comment lines (#) and other rows are kept.
+_file_lock = threading.Lock()
+
+
+def _read_lines(name: str):
+    p = ROOT / name
+    if not p.exists():
+        return []
+    return p.read_text(encoding="utf-8-sig").replace("\r\n", "\n").split("\n")
+
+
+def _write_lines(name: str, lines):
+    while lines and not lines[-1].strip():
+        lines.pop()
+    (ROOT / name).write_text(("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
+
+
+def _is_data(line: str) -> bool:
+    return bool(line.strip()) and not line.lstrip().startswith("#")
+
+
+def _fmt_row(row) -> str:
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="").writerow(row)
+    return buf.getvalue()
+
+
+def _parse_row(line: str, colon_fallback: bool = False):
+    row = next(csv.reader([line]))
+    if colon_fallback and len(row) == 1 and ":" in row[0]:
+        row = row[0].split(":")
+    return [c.strip() for c in row]
+
+
+def _table(name: str, colon_fallback: bool = False):
+    lines = _read_lines(name)
+    pos = [i for i, l in enumerate(lines) if _is_data(l)]
+    return lines, pos, [_parse_row(lines[i], colon_fallback) for i in pos]
+
+
+def _append_row(name: str, row):
+    lines = _read_lines(name)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    lines.append(_fmt_row(row))
+    _write_lines(name, lines)
+
+
+def _replace_row(name: str, i: int, row):
+    lines, pos, _ = _table(name)
+    if not 0 <= i < len(pos):
+        raise HTTPException(404, "no such row")
+    lines[pos[i]] = _fmt_row(row)
+    _write_lines(name, lines)
+
+
+def _delete_row(name: str, i: int):
+    lines, pos, _ = _table(name)
+    if not 0 <= i < len(pos):
+        raise HTTPException(404, "no such row")
+    lines.pop(pos[i])
+    _write_lines(name, lines)
+
+
+def _digits(s) -> str:
+    return re.sub(r"\D", "", s or "")
+
+
+def _norm_expiry(s: str) -> str:
+    d = _digits(s)
+    if len(d) == 4:
+        mm, yy = d[:2], d[2:]
+    elif len(d) == 6:
+        mm, yy = d[:2], d[4:]
+    else:
+        raise HTTPException(400, "Expiry must look like MM/YY, for example 12/28")
+    if not 1 <= int(mm) <= 12:
+        raise HTTPException(400, "Expiry month must be between 01 and 12")
+    return f"{mm}/{yy}"
+
+
+class CardIn(BaseModel):
+    number: str = ""
+    expiry: str = ""
+    cvv: str = ""
+    name: str = ""
+
+
+class AddressIn(BaseModel):
+    firstName: str = ""
+    lastName: str = ""
+    street: str = ""
+    street2: str = ""
+    email: str = ""
+    mobilePhone: str = ""
+    isBusinessAddress: bool = False
+
+
+def _card_row(c: CardIn, old=None):
+    number, cvv = _digits(c.number), _digits(c.cvv)
+    if old is not None:  # editing: blank number / CVV keeps the saved one
+        number = number or _digits(old[0] if old else "")
+        cvv = cvv or _digits(old[2] if len(old) > 2 else "")
+    if not 12 <= len(number) <= 19:
+        raise HTTPException(400, "Card number must have 12 to 19 digits")
+    if not 3 <= len(cvv) <= 4:
+        raise HTTPException(400, "CVV must have 3 or 4 digits")
+    return [number, _norm_expiry(c.expiry), cvv, c.name.replace(",", " ").strip()]
+
+
+def _address_row(a: AddressIn):
+    first, last, street = a.firstName.strip(), a.lastName.strip(), a.street.strip()
+    if not first:
+        raise HTTPException(400, "First name is required")
+    if not last:
+        raise HTTPException(400, "Last name is required")
+    if not street:
+        raise HTTPException(400, "Street is required")
+    email = a.email.strip()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(400, "Enter a valid email address")
+    phone = _digits(a.mobilePhone)
+    if len(phone) < 6:
+        raise HTTPException(400, "Mobile phone must be digits only (8 digits for Hong Kong)")
+    return [first, last, street, a.street2.strip(), email, phone,
+            "true" if a.isBusinessAddress else "false"]
+
+
+@app.get("/api/cards")
+def list_cards():
+    with _file_lock:
+        _, _, rows = _table("cards.csv", colon_fallback=True)
+    out = []
+    for i, r in enumerate(rows):
+        num = _digits(r[0]) if r else ""
+        out.append({
+            "index": i, "last4": num[-4:],
+            "expiry": r[1] if len(r) > 1 else "",
+            "name": r[3] if len(r) > 3 else "",
+        })
+    return {"cards": out}
+
+
+@app.post("/api/cards")
+def add_card(c: CardIn):
+    with _file_lock:
+        _append_row("cards.csv", _card_row(c))
+    return {"ok": True}
+
+
+@app.put("/api/cards/{i}")
+def edit_card(i: int, c: CardIn):
+    with _file_lock:
+        _, _, rows = _table("cards.csv", colon_fallback=True)
+        if not 0 <= i < len(rows):
+            raise HTTPException(404, "no such card")
+        _replace_row("cards.csv", i, _card_row(c, old=rows[i]))
+    return {"ok": True}
+
+
+@app.delete("/api/cards/{i}")
+def delete_card(i: int):
+    with _file_lock:
+        _delete_row("cards.csv", i)
+    return {"ok": True}
+
+
+@app.get("/api/addresses")
+def list_addresses():
+    with _file_lock:
+        _, _, rows = _table("addresses.csv")
+    out = []
+    for i, r in enumerate(rows):
+        g = lambda k: r[k] if len(r) > k else ""
+        out.append({
+            "index": i, "firstName": g(0), "lastName": g(1), "street": g(2),
+            "street2": g(3), "email": g(4), "mobilePhone": g(5),
+            "isBusinessAddress": g(6).lower() in ("true", "1", "yes"),
+        })
+    return {"addresses": out}
+
+
+@app.post("/api/addresses")
+def add_address(a: AddressIn):
+    with _file_lock:
+        _append_row("addresses.csv", _address_row(a))
+    return {"ok": True}
+
+
+@app.put("/api/addresses/{i}")
+def edit_address(i: int, a: AddressIn):
+    with _file_lock:
+        _replace_row("addresses.csv", i, _address_row(a))
+    return {"ok": True}
+
+
+@app.delete("/api/addresses/{i}")
+def delete_address(i: int):
+    with _file_lock:
+        _delete_row("addresses.csv", i)
+    return {"ok": True}
 
 
 def _remove(f: Path) -> bool:

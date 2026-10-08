@@ -23,9 +23,18 @@ button{cursor:pointer}button.p{background:var(--ac);color:#fff;border-color:var(
 .note{color:var(--wr);font-size:12px;margin-top:6px}.mu{color:var(--mu)}
 .pf div{display:flex;justify-content:space-between;padding:4px 0}
 table{width:100%;border-collapse:collapse}th{text-align:left;color:var(--mu);font-weight:500;padding:5px 6px;border-bottom:1px solid var(--ln)}td{padding:6px;border-bottom:1px solid var(--ln)}
+td button{padding:2px 8px;font-size:12px;margin-right:4px}
 .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 .imp{display:grid;grid-template-columns:90px auto 1fr;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--ln)}
 .big{display:flex;gap:12px;align-items:center}.big input[type=number]{width:84px;font-size:18px}.big input[type=range]{flex:1;padding:0}
+
+.frm{border:1px solid var(--ln);border-radius:8px;padding:10px;margin-bottom:10px;background:var(--sf)}
+.fg{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:8px}
+.fg label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--mu)}
+.fg label input{width:100%;font-size:13px}
+.fg label.ck{flex-direction:row;align-items:center;gap:6px;font-size:13px;color:var(--tx)}
+.fg label.ck input{width:auto}
+.frm .bar{margin:0}.frm .note{margin:0}
 
 .row{display:grid;align-items:center;border-bottom:1px solid var(--ln);cursor:pointer;padding:2px 0}
 .row.h{cursor:default;align-items:end;padding-bottom:6px}
@@ -58,24 +67,56 @@ a{color:var(--ac)}
 <div class="top"><span id="st" class="b">idle</span><span class="sp"></span><span id="cnt"></span></div>
 
 <section class="pg on" id="setup"><div class="g2"><div>
-<div class="card"><h3>Tasks to run</h3><div class="big"><input id="n" type="number" min="1" max="100" value="5"><input id="nr" type="range" min="1" max="100" value="5"><span class="mu">concurrent browsers</span></div></div>
+<div class="card"><h3>Tasks to run</h3><div class="big"><input id="n" type="number" min="1" max="100" value="5"><input id="nr" type="range" min="1" max="100" value="5"><span class="mu">total requests</span></div></div>
+<div class="card"><h3>Browsers</h3><div class="big"><input id="pb" type="number" min="1" max="100" value="10"><span class="mu">requests per browser</span></div><div class="note" id="pbn"></div></div>
 <div class="card"><h3>Phone</h3><select id="prod" style="min-width:240px"></select></div>
-<div class="card"><h3>Proxy</h3><div class="seg"><label><input type="radio" name="px" value="none">None</label><label><input type="radio" name="px" value="dedicated" checked>One per task</label><label><input type="radio" name="px" value="rotating">Rotating pool</label></div></div>
 <div class="card"><h3>Card</h3><div class="seg"><label><input type="radio" name="cd" value="per_task" checked>Separate card per task</label><label><input type="radio" name="cd" value="single">Single card</label></div><div class="note" id="cdn" hidden>Every task will use the same card. Nothing cancels the other tasks when one succeeds, so duplicate orders are possible.</div></div>
 <div class="card"><h3>Address</h3><div class="seg"><label><input type="radio" name="ad" value="per_task" checked>Separate address per task</label><label><input type="radio" name="ad" value="single">Single address</label></div></div>
+<div class="card"><h3>Proxy</h3><div class="seg"><label><input type="radio" name="px" value="none" checked>No proxy</label><label><input type="radio" name="px" value="single">Single proxy</label><label><input type="radio" name="px" value="rotating">Rotating proxies</label></div><div class="note" id="pxn"></div></div>
 <div class="card"><h3>Runtime</h3><label><input type="checkbox" id="hl"> Headless browsers</label></div>
 </div>
 <div><div class="card pf" id="pf"></div><button class="p" id="go" style="width:100%">Start run</button><button id="halt" style="width:100%;margin-top:6px">Stop all</button><div id="msg" class="note"></div></div></div></section>
 
 <section class="pg" id="res">
 <div class="card"><h3>Import files</h3>
-<div class="mu" style="margin-bottom:6px">Choose any file name. It is saved in the project folder as proxies.csv, cards.csv, or addresses.csv, replacing the current one.</div>
-<div class="imp"><b>Proxies</b><button data-k="proxies">Choose file</button><span class="mu" id="up-proxies"></span></div>
+<div class="mu" style="margin-bottom:6px">Choose any file name. It is saved in the project folder as cards.csv, addresses.csv or proxies.csv, replacing the current one. You can also add and edit cards and addresses below.</div>
 <div class="imp"><b>Cards</b><button data-k="cards">Choose file</button><span class="mu" id="up-cards"></span></div>
+<div class="imp"><b>Proxies</b><button data-k="proxies">Choose file</button><span class="mu" id="up-proxies"></span></div>
 <div class="imp"><b>Addresses</b><button data-k="addresses">Choose file</button><span class="mu" id="up-addresses"></span></div></div>
-<div class="g2" style="grid-template-columns:repeat(3,1fr)"><div class="card"><h3 id="h-px">Proxies</h3><div id="r-px"></div></div><div class="card"><h3 id="h-cd">Cards (last 4)</h3><div id="r-cd"></div></div><div class="card"><h3 id="h-ad">Addresses</h3><div id="r-ad"></div></div></div></section>
 
-<section class="pg" id="run"><div class="bar" id="sum"></div><div class="card"><table id="rt"></table></div></section>
+<div class="card">
+<div class="bar" style="margin-bottom:8px"><h3 id="h-cd" style="margin:0">Cards</h3><span class="sp"></span><button class="p" id="add-cd">Add card</button></div>
+<div class="frm" id="cd-form" hidden>
+ <div class="fg">
+  <label>Card number<input id="c-num" inputmode="numeric" autocomplete="off"></label>
+  <label>Expiry (MM/YY)<input id="c-exp" autocomplete="off" placeholder="12/28" maxlength="7"></label>
+  <label>CVV<input id="c-cvv" type="password" inputmode="numeric" autocomplete="off" maxlength="4"></label>
+  <label>Name on card<input id="c-name" autocomplete="off" placeholder="As printed on the card"></label>
+ </div>
+ <div class="bar"><button class="p" id="c-save">Add card</button><button id="c-cancel">Cancel</button><span class="note" id="c-msg"></span></div>
+</div>
+<div style="overflow-x:auto"><table id="cd-tab"></table></div>
+</div>
+
+<div class="card">
+<div class="bar" style="margin-bottom:8px"><h3 id="h-ad" style="margin:0">Addresses</h3><span class="sp"></span><button class="p" id="add-ad">Add address</button></div>
+<div class="frm" id="ad-form" hidden>
+ <div class="fg">
+  <label>First name<input id="a-first" autocomplete="off"></label>
+  <label>Last name<input id="a-last" autocomplete="off"></label>
+  <label>Street / district<input id="a-street" autocomplete="off" placeholder="123 Example Road, Kwun Tong"></label>
+  <label>Flat / floor / building<input id="a-street2" autocomplete="off" placeholder="Flat A, 10/F, Example Building"></label>
+  <label>Email<input id="a-email" type="email" autocomplete="off"></label>
+  <label>Mobile phone<input id="a-phone" inputmode="tel" autocomplete="off" placeholder="8-digit Hong Kong number"></label>
+  <label class="ck"><input type="checkbox" id="a-biz"> Business address</label>
+ </div>
+ <div class="bar"><button class="p" id="a-save">Add address</button><button id="a-cancel">Cancel</button><span class="note" id="a-msg"></span></div>
+</div>
+<div style="overflow-x:auto"><table id="ad-tab"></table></div>
+</div>
+</section>
+
+<section class="pg" id="run"><div class="bar" id="sum"></div><div class="bar" id="rtry" style="display:none"></div><div class="card"><table id="rt"></table></div></section>
 
 <section class="pg" id="logs">
 <div class="bar" id="fl"></div>
@@ -93,7 +134,8 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const j=(u,o)=>fetch(u,o).then(r=>r.json());
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const val=n=>$(`input[name=${n}]:checked`).value;
-let R={cards:[],proxies:[],addresses:[]},T=[],STEPS=[],filter='all',open=null,buf=[],es=null,optErr='';
+let R={cards:[],proxies:0,addresses:[]},T=[],STEPS=[],filter='all',open=null,buf=[],es=null,optErr='';
+let CARDS=[],ADDRS=[],ce=null,ae=null;
 
 $$('#nav a').forEach(a=>a.onclick=()=>{$$('#nav a').forEach(x=>x.classList.toggle('on',x==a));$$('.pg').forEach(p=>p.classList.toggle('on',p.id==a.dataset.p))});
 
@@ -103,26 +145,89 @@ function lines(arr){const lv=$('#lv').value,q=$('#q').value.toLowerCase();
 
 $('#n').oninput=()=>{$('#nr').value=$('#n').value;preflight()};
 $('#nr').oninput=()=>{$('#n').value=$('#nr').value;preflight()};
-function preflight(){const n=+$('#n').value||0,px=val('px'),cd=val('cd'),ad=val('ad');
+function preflight(){const n=+$('#n').value||0,cd=val('cd'),ad=val('ad'),px=val('px'),pb=Math.max(1,+$('#pb').value||1);
  $('#cdn').hidden=cd!='single';
- const rows=[['Proxies',px=='none'?0:n,R.proxies.length],['Cards',cd=='single'?1:n,R.cards.length],['Addresses',ad=='single'?1:n,R.addresses.length]];
+ const br=n?Math.ceil(n/pb):0,P=+R.proxies||0;
+ $('#pbn').textContent=n?`${n} requests at ${pb} per browser = ${br} browser${br==1?'':'s'}.`:'';
+ $('#pxn').textContent=px=='none'?`${P} prox${P==1?'y':'ies'} loaded. Not used for this run.`:px=='single'?`${P} proxies loaded. The first one is used for every task.`:`${P} proxies loaded. Tasks take them in turn, starting again from the first when they run out.`;
+ const rot=(have,single)=>single||have>=n?'':have>0?' (rotated)':'';
+ const rows=[['Cards',1,R.cards.length,rot(R.cards.length,cd=='single')],['Addresses',1,R.addresses.length,rot(R.addresses.length,ad=='single')]];
+ if(px!='none')rows.push(['Proxies',1,P,rot(P,px=='single')]);
  let bad=n<1||!$('#prod').value;
- $('#pf').innerHTML='<h3>Preflight</h3>'+rows.map(([k,need,have])=>{const ok=have>=need;if(!ok)bad=true;
-  return `<div><span>${k}: need ${need}, have ${have}</span><span class="b ${ok?'ok':'er'}">${ok?'OK':'short '+(need-have)}</span></div>`}).join('');
+ $('#pf').innerHTML='<h3>Preflight</h3>'+rows.map(([k,need,have,note])=>{const ok=have>=need;if(!ok)bad=true;
+  return `<div><span>${k}: need ${need}, have ${have}${note}</span><span class="b ${ok?'ok':'er'}">${ok?'OK':'none loaded'}</span></div>`}).join('')+`<div><span>Browsers to open</span><span class="b">${br}</span></div>`;
  $('#go').disabled=bad||$('#st').dataset.run=='1';
  if(optErr)$('#msg').textContent=optErr}
-$$('input[name=px],input[name=cd],input[name=ad]').forEach(e=>e.addEventListener('input',preflight));
+$('#pb').oninput=preflight;
+$$('input[name=cd],input[name=ad],input[name=px]').forEach(e=>e.addEventListener('input',preflight));
 
-$('#go').onclick=async()=>{const body={product:$('#prod').value,task_count:+$('#n').value,proxy_mode:val('px'),card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked};
+$('#go').onclick=async()=>{const body={product:$('#prod').value,task_count:+$('#n').value,proxy_mode:val('px'),per_browser:+$('#pb').value||10,card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked};
  const r=await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
  $('#msg').textContent=r.ok?`Started ${d.name} x ${d.tasks} tasks.`:'Could not start: '+(d.detail||r.status)};
 $('#halt').onclick=async()=>{if(confirm('Stop all tasks?')){await j('/api/stop',{method:'POST'});$('#msg').textContent='Stop signal sent.'}};
 
+/* ---------- resources: proxies, editable cards and addresses ---------- */
+async function api(url,method,body){
+ const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+ let d={};try{d=await r.json()}catch(e){}
+ return{ok:r.ok,d}}
+function setMsg(id,t,ok){const m=$(id);m.textContent=t;m.style.color=ok?'var(--ok)':'var(--er)'}
+
 async function loadRes(){R=await j('/api/resources');
- $('#h-px').textContent=`Proxies (${R.proxies.length})`;$('#h-cd').textContent=`Cards, last 4 (${R.cards.length})`;$('#h-ad').textContent=`Addresses (${R.addresses.length})`;
- $('#r-px').innerHTML=R.proxies.map(x=>`<div>${esc(x)}</div>`).join('')||'<span class="mu">None loaded</span>';
- $('#r-cd').innerHTML=R.cards.map(x=>`<div>•••• ${esc(x)}</div>`).join('')||'<span class="mu">None loaded</span>';
- $('#r-ad').innerHTML=R.addresses.map(x=>`<div>${esc(x)}</div>`).join('')||'<span class="mu">None loaded</span>';preflight()}
+ const [c,a]=await Promise.all([j('/api/cards'),j('/api/addresses')]);
+ CARDS=c.cards;ADDRS=a.addresses;
+ $('#h-cd').textContent=`Cards (${CARDS.length})`;$('#h-ad').textContent=`Addresses (${ADDRS.length})`;
+ const pu=$('#up-proxies');if(pu&&!pu.dataset.m)pu.textContent=`${R.proxies} loaded (details are hidden)`;
+ renderCards();renderAddrs();preflight()}
+
+function renderCards(){
+ $('#cd-tab').innerHTML='<tr><th>#</th><th>Card number</th><th>Expiry</th><th>Name on card</th><th></th></tr>'+
+  (CARDS.map((c,i)=>`<tr><td>${i+1}</td><td>•••• •••• •••• ${esc(c.last4)}</td><td>${esc(c.expiry)}</td><td>${esc(c.name)}</td><td><button data-a="edit" data-i="${i}">Edit</button><button class="d" data-a="del" data-i="${i}">Delete</button></td></tr>`).join('')
+   ||'<tr><td colspan="5" class="mu">No cards yet. Press Add card.</td></tr>')}
+
+function openCard(i){ce=i;const c=i==null?null:CARDS[i];
+ $('#cd-form').hidden=false;
+ $('#c-num').value='';$('#c-cvv').value='';$('#c-exp').value=c?c.expiry:'';$('#c-name').value=c?c.name:'';
+ $('#c-num').placeholder=c?`Leave blank to keep •••• ${c.last4}`:'16-digit number';
+ $('#c-cvv').placeholder=c?'Leave blank to keep':'3 or 4 digits';
+ $('#c-save').textContent=c?'Save changes':'Add card';
+ setMsg('#c-msg','',true);$('#c-num').focus()}
+$('#add-cd').onclick=()=>openCard(null);
+$('#c-cancel').onclick=()=>{$('#cd-form').hidden=true;ce=null};
+$('#c-save').onclick=async()=>{
+ const body={number:$('#c-num').value,expiry:$('#c-exp').value,cvv:$('#c-cvv').value,name:$('#c-name').value};
+ const {ok,d}=await api(ce==null?'/api/cards':'/api/cards/'+ce,ce==null?'POST':'PUT',body);
+ if(!ok){setMsg('#c-msg',d.detail||'Could not save the card',false);return}
+ $('#cd-form').hidden=true;ce=null;await loadRes()};
+$('#cd-tab').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b)return;const i=+b.dataset.i;
+ if(b.dataset.a=='edit')openCard(i);
+ else if(confirm(`Delete the card ending ${CARDS[i].last4}?`)){await api('/api/cards/'+i,'DELETE');
+  if(ce!=null){$('#cd-form').hidden=true;ce=null}await loadRes()}};
+
+function renderAddrs(){
+ $('#ad-tab').innerHTML='<tr><th>#</th><th>First name</th><th>Last name</th><th>Street / district</th><th>Flat / floor / building</th><th>Email</th><th>Mobile phone</th><th>Business</th><th></th></tr>'+
+  (ADDRS.map((a,i)=>`<tr><td>${i+1}</td><td>${esc(a.firstName)}</td><td>${esc(a.lastName)}</td><td>${esc(a.street)}</td><td>${esc(a.street2)}</td><td>${esc(a.email)}</td><td>${esc(a.mobilePhone)}</td><td>${a.isBusinessAddress?'Yes':'No'}</td><td style="white-space:nowrap"><button data-a="edit" data-i="${i}">Edit</button><button class="d" data-a="del" data-i="${i}">Delete</button></td></tr>`).join('')
+   ||'<tr><td colspan="9" class="mu">No addresses yet. Press Add address.</td></tr>')}
+
+function openAddr(i){ae=i;const a=i==null?null:ADDRS[i];
+ $('#ad-form').hidden=false;
+ $('#a-first').value=a?a.firstName:'';$('#a-last').value=a?a.lastName:'';$('#a-street').value=a?a.street:'';
+ $('#a-street2').value=a?a.street2:'';$('#a-email').value=a?a.email:'';$('#a-phone').value=a?a.mobilePhone:'';
+ $('#a-biz').checked=a?a.isBusinessAddress:false;
+ $('#a-save').textContent=a?'Save changes':'Add address';
+ setMsg('#a-msg','',true);$('#a-first').focus()}
+$('#add-ad').onclick=()=>openAddr(null);
+$('#a-cancel').onclick=()=>{$('#ad-form').hidden=true;ae=null};
+$('#a-save').onclick=async()=>{
+ const body={firstName:$('#a-first').value,lastName:$('#a-last').value,street:$('#a-street').value,street2:$('#a-street2').value,
+  email:$('#a-email').value,mobilePhone:$('#a-phone').value,isBusinessAddress:$('#a-biz').checked};
+ const {ok,d}=await api(ae==null?'/api/addresses':'/api/addresses/'+ae,ae==null?'POST':'PUT',body);
+ if(!ok){setMsg('#a-msg',d.detail||'Could not save the address',false);return}
+ $('#ad-form').hidden=true;ae=null;await loadRes()};
+$('#ad-tab').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b)return;const i=+b.dataset.i;
+ if(b.dataset.a=='edit')openAddr(i);
+ else if(confirm(`Delete the address for ${ADDRS[i].firstName} ${ADDRS[i].lastName}?`)){await api('/api/addresses/'+i,'DELETE');
+  if(ae!=null){$('#ad-form').hidden=true;ae=null}await loadRes()}};
 
 $$('.imp button').forEach(b=>b.onclick=()=>{const k=b.dataset.k,f=document.createElement('input');f.type='file';f.accept='.csv,.txt,text/plain';
  f.onchange=async()=>{const file=f.files[0];if(!file)return;
@@ -144,11 +249,25 @@ function now(t){const i=t.cells.findIndex(c=>c=='cur'||c=='bad');
  if(t.status=='failed')return['bad',i>=0?'Failed: '+STEPS[i]:'Failed'];
  return['cur',i>=0?STEPS[i]:'Starting'] }
 
+const SEL=new Set();
+function renderRetry(fl,idle){const b=$('#rtry');
+ if(!fl.length||!idle){b.style.display='none';b.innerHTML='';return}
+ b.style.display='flex';
+ b.innerHTML=`<b style="color:var(--er)">${fl.length} task${fl.length>1?'s':''} failed.</b> Retry them to complete the orders: `+
+  `<button class="p" id="rt-all">Retry all failed (${fl.length})</button><button id="rt-sel" ${SEL.size?'':'disabled'}>Retry selected (${SEL.size})</button><button id="rt-pick">${SEL.size==fl.length?'Clear selection':'Select all failed'}</button><span class="note" id="rt-msg"></span>`;
+ const go=async ids=>{const r=await fetch('/api/retry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tasks:ids})});const d=await r.json();
+  $('#rt-msg').textContent=r.ok?`Retrying ${d.retrying.length} task(s)...`:'Could not retry: '+(d.detail||r.status);if(r.ok){SEL.clear();setTimeout(poll,800)}};
+ $('#rt-all').onclick=()=>go(fl);$('#rt-sel').onclick=()=>go([...SEL]);
+ $('#rt-pick').onclick=()=>{SEL.size==fl.length?SEL.clear():fl.forEach(i=>SEL.add(i));renderRetry(fl,idle);$$('#rt input[data-sel]').forEach(x=>x.checked=SEL.has(x.dataset.sel))}}
 function renderTasks(){
  const c={success:0,running:0,failed:0,waiting:0};T.forEach(t=>c[t.status]++);
  $('#cnt').innerHTML=`<span class="b ok">Success ${c.success}</span> <span class="b ac">Running ${c.running}</span> <span class="b er">Failed ${c.failed}</span> <span class="b">Waiting ${c.waiting}</span>`;
  $('#sum').innerHTML=`<span class="b">${T.length} tasks</span>`;
- $('#rt').innerHTML='<tr><th>Task</th><th>Status</th><th>Now</th><th>Evidence</th></tr>'+T.map(t=>`<tr><td>${t.id}</td><td>${badge(t.status)}</td><td>${esc(now(t)[1])}</td><td>${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">PDF</a> `:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Screenshot</a>`:''}</td></tr>`).join('');
+ const fl=T.filter(t=>t.status=='failed').map(t=>t.id);SEL.forEach(i=>{if(!fl.includes(i))SEL.delete(i)});
+ const idle=$('#st').dataset.run!='1';
+ $('#rt').innerHTML='<tr><th></th><th>Task</th><th>Status</th><th>Now</th><th>Evidence</th></tr>'+T.map(t=>`<tr><td>${t.status=='failed'&&idle?`<input type="checkbox" data-sel="${t.id}" ${SEL.has(t.id)?'checked':''}>`:''}</td><td>${t.id}</td><td>${badge(t.status)}</td><td>${esc(now(t)[1])}</td><td>${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">PDF</a> `:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Screenshot</a>`:''}</td></tr>`).join('');
+ $$('#rt input[data-sel]').forEach(b=>b.onchange=()=>{b.checked?SEL.add(b.dataset.sel):SEL.delete(b.dataset.sel);renderRetry(fl,idle)});
+ renderRetry(fl,idle);
  $('#fl').innerHTML=[['all','All '+T.length],['success','Success '+c.success],['running','Running '+c.running],['failed','Failed '+c.failed],['waiting','Waiting '+c.waiting]].map(([k,l])=>`<button data-f="${k}" ${filter==k?'class="p"':''}>${l}</button>`).join('');
  $$('#fl button').forEach(b=>b.onclick=()=>{filter=b.dataset.f;open=null;renderGrid()});
  renderGrid();renderReports()}

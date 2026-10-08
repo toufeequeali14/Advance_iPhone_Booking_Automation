@@ -1,16 +1,3 @@
-"""
-product_registry.py
-Static product data shared by automation.py, api_server.py and headless_runner.py.
-
-Keep this module free of side effects (no logging setup, no file handlers,
-no browser imports) so the API server can import it safely.
-
-Each key is one dashboard choice. The dropdown order follows this dict.
-18 Pro and 18 Pro Max share one product card on Apple HK
-(IPHONE18PRO_MAIN); `default_size` picks the model on that page:
-    6.3inch -> iPhone 18 Pro
-    6.9inch -> iPhone 18 Pro Max
-"""
 
 _BUY_URL = "https://www.apple.com/hk/shop/buy-iphone"
 
