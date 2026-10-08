@@ -2,7 +2,7 @@ import asyncio, csv, io, json, os, re, signal, subprocess, sys, threading, time
 from pathlib import Path
 from typing import Literal, Optional
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -179,7 +179,8 @@ def options():
         # Side-effect-free module: importing automation.py here would open
         # global_run.log in this process and block deleting it on Windows.
         from product_registry import PRODUCT_REGISTRY
-        return {"products": [{"key": k, "name": v["name"]} for k, v in PRODUCT_REGISTRY.items()]}
+        return {"products": [{"key": k, "name": v["name"], "colors": v["colors"], "storages": v["storages"]}
+                             for k, v in PRODUCT_REGISTRY.items()]}
     except Exception as e:
         return {"products": [], "error": f"Could not load PRODUCT_REGISTRY from product_registry.py: {e}"}
 
@@ -195,6 +196,9 @@ class RunConfig(BaseModel):
     task_count: int
     proxy_mode: Literal["none", "single", "rotating"] = "none"
     per_browser: int = 10
+    mix: Optional[list] = None
+    monitor: bool = False
+    monitor_interval: float = 5
     card_mode: Literal["per_task", "single"] = "per_task"
     address_mode: Literal["per_task", "single"] = "per_task"
     headless: bool = False
@@ -217,6 +221,20 @@ def _launch(cfg: RunConfig):
         raise HTTPException(500, f"Could not load product_registry.py: {e}")
     if cfg.product not in PRODUCT_REGISTRY:
         raise HTTPException(400, f"unknown product '{cfg.product}'")
+    if cfg.mix:
+        for r in cfg.mix:
+            r["product"] = r.get("product") or cfg.product
+            if r["product"] not in PRODUCT_REGISTRY:
+                raise HTTPException(400, f"unknown product '{r['product']}'")
+            info = PRODUCT_REGISTRY[r["product"]]
+            if r.get("color") not in info["colors"]:
+                raise HTTPException(400, f"color '{r.get('color')}' is not available for {info['name']}")
+            if r.get("storage") not in info["storages"]:
+                raise HTTPException(400, f"storage '{r.get('storage')}' is not available for {info['name']}")
+            if not (1 <= int(r.get("tasks", 0)) <= 200) or not (1 <= int(r.get("quantity", 1)) <= 10):
+                raise HTTPException(400, "each row needs 1-200 tasks and a quantity of 1-10")
+        cfg.task_count = sum(int(r["tasks"]) for r in cfg.mix)
+    cfg.monitor_interval = max(2.0, float(cfg.monitor_interval))
     (ROOT / "run_config.json").write_text(cfg.model_dump_json(indent=2))
     kw = {"cwd": ROOT}
     if os.name == "nt":
@@ -266,6 +284,41 @@ def retry(body: RetryIn):
     cfg.retry_tasks = ids
     retrying = set(ids)
     return {**_launch(cfg), "retrying": ids}
+
+
+@app.get("/api/monitor")
+def monitor_status():
+    f = ROOT / "monitor_status.json"
+    try:
+        d = json.loads(f.read_text())
+    except Exception:
+        return {"state": "off"}
+    if d.get("state") == "monitoring" and not run_active():
+        d["state"] = "stopped"
+    return d
+
+
+ORDERS_CSV = REPORTS / "orders.csv"
+
+
+@app.get("/api/orders")
+def orders():
+    if not ORDERS_CSV.exists():
+        return {"orders": []}
+    with ORDERS_CSV.open(encoding="utf-8", newline="") as f:
+        return {"orders": list(csv.DictReader(f))}
+
+
+@app.get("/api/orders.csv")
+def orders_csv(run: Optional[str] = None):
+    """Download successful orders. ?run=<prefix of unique id> limits it to one run."""
+    if not ORDERS_CSV.exists():
+        raise HTTPException(404, "no successful orders yet")
+    lines = ORDERS_CSV.read_text(encoding="utf-8").splitlines()
+    if run:
+        lines = lines[:1] + [l for l in lines[1:] if l.startswith(run)]
+    return Response("\n".join(lines) + "\n", media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="successful_orders.csv"'})
 
 
 @app.post("/api/stop")

@@ -69,13 +69,19 @@ a{color:var(--ac)}
 <section class="pg on" id="setup"><div class="g2"><div>
 <div class="card"><h3>Tasks to run</h3><div class="big"><input id="n" type="number" min="1" max="100" value="5"><input id="nr" type="range" min="1" max="100" value="5"><span class="mu">total requests</span></div></div>
 <div class="card"><h3>Browsers</h3><div class="big"><input id="pb" type="number" min="1" max="100" value="10"><span class="mu">requests per browser</span></div><div class="note" id="pbn"></div></div>
-<div class="card"><h3>Phone</h3><select id="prod" style="min-width:240px"></select></div>
+<div class="card"><h3>Phone <span class="mu" style="font-weight:400">(used when no rows are added below; new rows start with it)</span></h3><select id="prod" style="min-width:240px"></select></div>
+<div class="card"><h3>Color, storage and quantity</h3>
+<div class="mu" style="margin-bottom:8px">Optional. With no rows, the phone above is bought with rotating colors, 256GB, 1 phone each. Add rows to buy several phones in one run, for example 5 iPhone 18 Pro + 4 iPhone Air + 2 iPhone Duo. Total tasks becomes the sum of the rows.</div>
+<table id="mixt"></table><div class="bar" style="margin:8px 0 0"><button id="mix-add">Add option</button><span class="note" id="mixn" style="margin:0"></span></div></div>
 <div class="card"><h3>Card</h3><div class="seg"><label><input type="radio" name="cd" value="per_task" checked>Separate card per task</label><label><input type="radio" name="cd" value="single">Single card</label></div><div class="note" id="cdn" hidden>Every task will use the same card. Nothing cancels the other tasks when one succeeds, so duplicate orders are possible.</div></div>
 <div class="card"><h3>Address</h3><div class="seg"><label><input type="radio" name="ad" value="per_task" checked>Separate address per task</label><label><input type="radio" name="ad" value="single">Single address</label></div></div>
 <div class="card"><h3>Proxy</h3><div class="seg"><label><input type="radio" name="px" value="none" checked>No proxy</label><label><input type="radio" name="px" value="single">Single proxy</label><label><input type="radio" name="px" value="rotating">Rotating proxies</label></div><div class="note" id="pxn"></div></div>
 <div class="card"><h3>Runtime</h3><label><input type="checkbox" id="hl"> Headless browsers</label></div>
 </div>
-<div><div class="card pf" id="pf"></div><button class="p" id="go" style="width:100%">Start run</button><button id="halt" style="width:100%;margin-top:6px">Stop all</button><div id="msg" class="note"></div></div></div></section>
+<div><div class="card pf" id="pf"></div><button class="p" id="go" style="width:100%">Start run</button><button id="halt" style="width:100%;margin-top:6px">Stop all</button><button id="mon" style="width:100%;margin-top:6px">Monitor, then start</button>
+<div class="card" style="margin-top:8px"><label style="font-size:12px;color:var(--mu)">Check every <input id="mi" type="number" min="2" max="60" value="5" style="width:60px"> seconds</label>
+<div class="note" style="margin-top:6px">Watches the phone on Apple's page. When its button changes from View pricing to Buy, all tasks start at once. Uses the proxy option above.</div><div id="mst" class="note"></div></div>
+<div id="msg" class="note"></div></div></div></section>
 
 <section class="pg" id="res">
 <div class="card"><h3>Import files</h3>
@@ -125,7 +131,7 @@ a{color:var(--ac)}
 <div class="mu" style="margin:6px 0 0">Click a task to open its log.</div>
 <div class="card" style="margin-top:14px"><h3>System log</h3><pre id="sys"></pre></div></section>
 
-<section class="pg" id="rep"><div class="card"><h3>Orders</h3><table id="ord"></table></div><div class="card"><h3>Failures</h3><div class="gal" id="fails"></div></div>
+<section class="pg" id="rep"><div class="card"><div class="bar" style="margin-bottom:8px"><h3 style="margin:0">Successful orders <span class="mu" id="ordn"></span></h3><span class="sp"></span><a href="/api/orders.csv" download><button class="p">Download CSV</button></a></div><div style="overflow-x:auto"><table id="ord"></table></div></div><div class="card"><h3>Failures</h3><div class="gal" id="fails"></div></div>
 <div class="card"><h3>Files</h3><div id="files"></div></div>
 <div class="card"><h3>Clear data</h3><div class="bar" style="margin:0"><button class="d" data-clear="logs">Clear logs</button><button class="d" data-clear="pdf">Clear PDFs</button><button class="d" data-clear="screenshots">Clear screenshots</button><button class="d" data-clear="all">Clear everything</button><span class="mu" id="cm"></span></div></div></section>
 </main>
@@ -135,6 +141,7 @@ const j=(u,o)=>fetch(u,o).then(r=>r.json());
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const val=n=>$(`input[name=${n}]:checked`).value;
 let R={cards:[],proxies:0,addresses:[]},T=[],STEPS=[],filter='all',open=null,buf=[],es=null,optErr='';
+let OPTS={},MIX=[];
 let CARDS=[],ADDRS=[],ce=null,ae=null;
 
 $$('#nav a').forEach(a=>a.onclick=()=>{$$('#nav a').forEach(x=>x.classList.toggle('on',x==a));$$('.pg').forEach(p=>p.classList.toggle('on',p.id==a.dataset.p))});
@@ -143,9 +150,23 @@ function lc(l){return /\[(ERROR|CRITICAL)\]/.test(l)?'l-er':/\[WARN/.test(l)?'l-
 function lines(arr){const lv=$('#lv').value,q=$('#q').value.toLowerCase();
  return arr.filter(l=>(!lv||l.includes('['+lv))&&(!q||l.toLowerCase().includes(q))).map(l=>`<div class="${lc(l)}">${esc(l)}</div>`).join('')}
 
+function mixTotal(){return MIX.reduce((a,r)=>a+(+r.tasks||0),0)}
+function renderMix(){
+ const prods=Object.values(OPTS);
+ $('#mixt').innerHTML=MIX.length?'<tr><th>Phone</th><th>Color</th><th>Storage</th><th>Tasks</th><th>Phones per task</th><th></th></tr>'+MIX.map((r,i)=>{const o=OPTS[r.product]||{colors:[],storages:[]};
+  return `<tr><td><select data-i="${i}" data-f="product">${prods.map(p=>`<option value="${esc(p.key)}" ${p.key==r.product?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td><td><select data-i="${i}" data-f="color">${o.colors.map(c=>`<option ${c==r.color?'selected':''}>${esc(c)}</option>`).join('')}</select></td><td><select data-i="${i}" data-f="storage">${o.storages.map(c=>`<option ${c==r.storage?'selected':''}>${esc(c)}</option>`).join('')}</select></td><td><input type="number" min="1" max="200" value="${r.tasks}" data-i="${i}" data-f="tasks" style="width:70px"></td><td><input type="number" min="1" max="10" value="${r.quantity}" data-i="${i}" data-f="quantity" style="width:70px"></td><td><button class="d" data-del="${i}">Remove</button></td></tr>`}).join(''):'';
+ $$('#mixt [data-f]').forEach(e=>e.oninput=()=>{const r=MIX[+e.dataset.i],f=e.dataset.f;
+  if(f=='product'){const o=OPTS[e.value];r.product=e.value;r.color=o.colors[0];r.storage=o.storages[0];renderMix();return}
+  r[f]=f=='color'||f=='storage'?e.value:Math.max(1,+e.value||1);syncMix()});
+ $$('#mixt [data-del]').forEach(b=>b.onclick=()=>{MIX.splice(+b.dataset.del,1);renderMix();syncMix()});
+ syncMix()}
+function syncMix(){const on=MIX.length>0;$('#n').disabled=$('#nr').disabled=on;
+ if(on){const t=Math.min(mixTotal(),100);$('#n').value=$('#nr').value=t;$('#mixn').textContent=`${mixTotal()} tasks in total, ${MIX.reduce((a,r)=>a+r.tasks*r.quantity,0)} phones.`}else $('#mixn').textContent='';
+ preflight()}
+$('#mix-add').onclick=()=>{const o=OPTS[$('#prod').value];if(!o)return;MIX.push({product:$('#prod').value,color:o.colors[0],storage:o.storages[0],tasks:1,quantity:1});renderMix()};
 $('#n').oninput=()=>{$('#nr').value=$('#n').value;preflight()};
 $('#nr').oninput=()=>{$('#n').value=$('#nr').value;preflight()};
-function preflight(){const n=+$('#n').value||0,cd=val('cd'),ad=val('ad'),px=val('px'),pb=Math.max(1,+$('#pb').value||1);
+function preflight(){const n=MIX.length?mixTotal():(+$('#n').value||0),cd=val('cd'),ad=val('ad'),px=val('px'),pb=Math.max(1,+$('#pb').value||1);
  $('#cdn').hidden=cd!='single';
  const br=n?Math.ceil(n/pb):0,P=+R.proxies||0;
  $('#pbn').textContent=n?`${n} requests at ${pb} per browser = ${br} browser${br==1?'':'s'}.`:'';
@@ -156,14 +177,22 @@ function preflight(){const n=+$('#n').value||0,cd=val('cd'),ad=val('ad'),px=val(
  let bad=n<1||!$('#prod').value;
  $('#pf').innerHTML='<h3>Preflight</h3>'+rows.map(([k,need,have,note])=>{const ok=have>=need;if(!ok)bad=true;
   return `<div><span>${k}: need ${need}, have ${have}${note}</span><span class="b ${ok?'ok':'er'}">${ok?'OK':'none loaded'}</span></div>`}).join('')+`<div><span>Browsers to open</span><span class="b">${br}</span></div>`;
- $('#go').disabled=bad||$('#st').dataset.run=='1';
+ $('#go').disabled=$('#mon').disabled=bad||$('#st').dataset.run=='1';
  if(optErr)$('#msg').textContent=optErr}
 $('#pb').oninput=preflight;
 $$('input[name=cd],input[name=ad],input[name=px]').forEach(e=>e.addEventListener('input',preflight));
 
-$('#go').onclick=async()=>{const body={product:$('#prod').value,task_count:+$('#n').value,proxy_mode:val('px'),per_browser:+$('#pb').value||10,card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked};
- const r=await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
- $('#msg').textContent=r.ok?`Started ${d.name} x ${d.tasks} tasks.`:'Could not start: '+(d.detail||r.status)};
+function runBody(extra){return Object.assign({product:MIX.length?MIX[0].product:$('#prod').value,task_count:MIX.length?mixTotal():+$('#n').value,proxy_mode:val('px'),per_browser:+$('#pb').value||10,card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked,mix:MIX.length?MIX:null},extra||{})}
+async function launch(body,label){const r=await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
+ $('#msg').textContent=r.ok?`${label} ${d.name} x ${d.tasks} tasks.`:'Could not start: '+(d.detail||r.status)}
+$('#go').onclick=()=>launch(runBody(),'Started');
+$('#mon').onclick=()=>launch(runBody({monitor:true,monitor_interval:+$('#mi').value||5}),'Monitoring');
+async function pollMonitor(){try{const m=await j('/api/monitor'),b=$('#mst');
+ if(m.state=='monitoring'){const ps=Object.values(m.products||{});b.innerHTML=`<b>Monitoring</b> | checks: ${m.checks}${m.last_check?' | last '+new Date(m.last_check*1000).toLocaleTimeString():''}<br>`+ps.map(p=>`${esc(p.name)}: ${p.available?'<b style="color:var(--ok)">Buy - started</b>':esc((p.actions||[]).join(' | ')||'waiting')}`).join('<br>')+`<br>${esc(m.message||'')}`}
+ else if(m.state=='launched')b.innerHTML=`<b style="color:var(--ok)">All products are live. Tasks started.</b>`;
+ else b.textContent=''}catch(e){}}
+async function loadOrders(){try{const o=(await j('/api/orders')).orders;$('#ordn').textContent=`(${o.length})`;
+ $('#ord').innerHTML='<tr><th>ID</th><th>Order</th><th>Phone</th><th>Color</th><th>Storage</th><th>Qty</th><th>Customer</th><th>Time</th></tr>'+(o.slice().reverse().map(r=>`<tr><td><b>${esc(r.unique_id)}</b></td><td>${esc(r.order_number)}</td><td>${esc(r.product)}</td><td>${esc(r.color)}</td><td>${esc(r.storage)}</td><td>${esc(r.quantity)}</td><td>${esc(r.customer)}</td><td>${esc(r.completed_at)}</td></tr>`).join('')||'<tr><td colspan=8 class="mu">No successful orders yet.</td></tr>')}catch(e){}}
 $('#halt').onclick=async()=>{if(confirm('Stop all tasks?')){await j('/api/stop',{method:'POST'});$('#msg').textContent='Stop signal sent.'}};
 
 /* ---------- resources: proxies, editable cards and addresses ---------- */
@@ -283,8 +312,6 @@ function paint(){const p=$('#lg');if(p){p.innerHTML=lines(buf);p.scrollTop=p.scr
 $('#lv').oninput=$('#q').oninput=paint;
 
 function renderReports(){
- const done=T.filter(t=>t.order);
- $('#ord').innerHTML='<tr><th>Order</th><th>Task</th><th>PDF</th></tr>'+(done.map(t=>`<tr><td><b>${esc(t.order)}</b></td><td>${t.id}</td><td>${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">${esc(t.pdfs[0])}</a>`:'-'}</td></tr>`).join('')||'<tr><td colspan=3 class="mu">No orders captured yet.</td></tr>');
  $('#fails').innerHTML=T.filter(t=>t.status=='failed').map(t=>`<div class="card" style="margin:0">${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank"><img src="/files/screenshots/${esc(t.shots[0])}"></a>`:'<img alt="">'}<b>${t.id}</b><div style="color:var(--er);font-size:12px">${esc(t.reason||t.last)}</div></div>`).join('')||'<span class="mu">No failures.</span>'}
 
 async function loadFiles(){const f=await j('/api/files');
@@ -292,14 +319,14 @@ async function loadFiles(){const f=await j('/api/files');
 
 async function poll(){try{const d=await j('/api/tasks');T=d.tasks;STEPS=d.steps;
  const s=$('#st');s.dataset.run=d.running?'1':'0';s.className='b '+(d.running?'ac':'');s.textContent=d.running?'run active':'idle';
- renderTasks();preflight();loadFiles()}catch(e){}}
+ renderTasks();preflight();loadFiles();loadOrders();pollMonitor()}catch(e){}}
 
 function live(){if(es)es.close();es=new EventSource('/api/stream');
  es.onmessage=e=>{if(!$('#live').checked)return;const m=JSON.parse(e.data);
   if(m.task==open){buf.push(m.line);if(buf.length>1500)buf.shift();paint()}
   if(!m.task.startsWith('task_')){const s=$('#sys');s.insertAdjacentHTML('beforeend',`<div class="${lc(m.line)}">${esc(m.line)}</div>`);s.scrollTop=s.scrollHeight}}}
 
-(async()=>{const o=await j('/api/options');optErr=o.error||'';$('#prod').innerHTML=o.products.map(p=>`<option value="${esc(p.key)}">${esc(p.name)}</option>`).join('');
+(async()=>{const o=await j('/api/options');optErr=o.error||'';o.products.forEach(p=>OPTS[p.key]=p);$('#prod').innerHTML=o.products.map(p=>`<option value="${esc(p.key)}">${esc(p.name)}</option>`).join('');
  const s=await j('/api/system');$('#sys').innerHTML=s.lines.map(l=>`<div class="${lc(l)}">${esc(l)}</div>`).join('');
  await loadRes();await poll();live();setInterval(poll,2500);setInterval(loadRes,15000)})();
 </script></body></html>

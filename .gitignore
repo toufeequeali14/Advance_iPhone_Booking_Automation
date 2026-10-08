@@ -5,3 +5,4 @@ __pycache__/
 reports/
 run_config.json
 venv/
+monitor_status.json

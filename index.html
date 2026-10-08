@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AOS console</title>
+<style>
+:root{--bg:#f6f7f9;--pn:#fff;--ln:#dfe3e8;--tx:#1b2430;--mu:#6b7684;--ac:#1f6feb;--ok:#1a7f4b;--okb:#dcf3e5;--er:#b42318;--erb:#fde4e1;--wr:#8a5a00;--wrb:#fdf0d0;--sf:#eef0f3}
+@media(prefers-color-scheme:dark){:root{--bg:#12161c;--pn:#1a2029;--ln:#2a3340;--tx:#e6eaf0;--mu:#8b97a6;--ac:#5b9dff;--ok:#6fd49c;--okb:#17352a;--er:#ff8d82;--erb:#3d1c1a;--wr:#f0c060;--wrb:#3a2e12;--sf:#222a35}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:13px/1.5 system-ui,sans-serif;display:flex;min-height:100vh}
+nav{width:150px;background:var(--pn);border-right:1px solid var(--ln);padding:14px 8px;flex:none}
+nav h1{font-size:15px;margin:0 8px 14px;font-weight:600}nav a{display:block;padding:7px 10px;border-radius:6px;color:var(--mu);cursor:pointer}
+nav a.on{background:var(--sf);color:var(--tx);font-weight:600}
+main{flex:1;min-width:0;padding:16px 20px}
+.top{display:flex;gap:8px;align-items:center;margin-bottom:14px}.sp{flex:1}
+.b{padding:2px 8px;border-radius:5px;font-size:11px;background:var(--sf);color:var(--mu)}
+.b.ok{background:var(--okb);color:var(--ok)}.b.er{background:var(--erb);color:var(--er)}.b.wr{background:var(--wrb);color:var(--wr)}.b.ac{background:var(--sf);color:var(--ac)}
+button,select,input{font:inherit;color:var(--tx);background:var(--pn);border:1px solid var(--ln);border-radius:6px;padding:5px 9px}
+button{cursor:pointer}button.p{background:var(--ac);color:#fff;border-color:var(--ac)}button.d{color:var(--er)}button:disabled{opacity:.45;cursor:not-allowed}
+.pg{display:none}.pg.on{display:block}
+.g2{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:16px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.card h3{margin:0 0 8px;font-size:12px;color:var(--mu);font-weight:600}
+.seg{display:flex;gap:6px;flex-wrap:wrap}.seg label{border:1px solid var(--ln);border-radius:6px;padding:5px 10px;cursor:pointer}
+.seg input{display:none}.seg label:has(input:checked){border-color:var(--ac);background:var(--sf);color:var(--ac)}
+.note{color:var(--wr);font-size:12px;margin-top:6px}.mu{color:var(--mu)}
+.pf div{display:flex;justify-content:space-between;padding:4px 0}
+table{width:100%;border-collapse:collapse}th{text-align:left;color:var(--mu);font-weight:500;padding:5px 6px;border-bottom:1px solid var(--ln)}td{padding:6px;border-bottom:1px solid var(--ln)}
+td button{padding:2px 8px;font-size:12px;margin-right:4px}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.imp{display:grid;grid-template-columns:90px auto 1fr;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--ln)}
+.big{display:flex;gap:12px;align-items:center}.big input[type=number]{width:84px;font-size:18px}.big input[type=range]{flex:1;padding:0}
+
+.frm{border:1px solid var(--ln);border-radius:8px;padding:10px;margin-bottom:10px;background:var(--sf)}
+.fg{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:8px}
+.fg label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--mu)}
+.fg label input{width:100%;font-size:13px}
+.fg label.ck{flex-direction:row;align-items:center;gap:6px;font-size:13px;color:var(--tx)}
+.fg label.ck input{width:auto}
+.frm .bar{margin:0}.frm .note{margin:0}
+
+.row{display:grid;align-items:center;border-bottom:1px solid var(--ln);cursor:pointer;padding:2px 0}
+.row.h{cursor:default;align-items:end;padding-bottom:6px}
+.row.h span{font-size:11px;color:var(--mu);text-align:center;padding:0 4px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.row.h span:nth-child(-n+2){text-align:left}
+.row:not(.h):hover{background:var(--sf)}
+.now{font-size:12px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px}
+.now.cur{color:var(--ac);font-weight:600}.now.bad{color:var(--er);font-weight:600}.now.ok{color:var(--ok)}
+.c{position:relative;height:30px;display:flex;align-items:center;justify-content:center}
+.c::before{content:"";position:absolute;left:0;right:0;top:50%;height:2px;margin-top:-1px;background:var(--ln)}
+.c.ok::before{background:var(--ok)}
+.c.cur::before,.c.bad::before{right:50%;background:var(--ok)}
+.c i{position:relative;width:12px;height:12px;border-radius:50%;background:var(--pn);border:2px solid var(--ln)}
+.c.ok i{background:var(--ok);border-color:var(--ok)}
+.c.cur i{width:16px;height:16px;background:var(--ac);border-color:var(--ac);animation:pl 1.4s ease-out infinite}
+.c.bad i{width:16px;height:16px;background:var(--er);border-color:var(--er);box-shadow:0 0 0 5px var(--erb)}
+@keyframes pl{0%{box-shadow:0 0 0 0 var(--ac)}100%{box-shadow:0 0 0 11px transparent}}
+@media(prefers-reduced-motion:reduce){.c.cur i{animation:none;box-shadow:0 0 0 4px var(--sf)}}
+.lg{display:flex;gap:14px;color:var(--mu);font-size:12px;align-items:center}.lg i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px;border:2px solid var(--ln)}
+.lg .o{background:var(--ok);border-color:var(--ok)}.lg .n{background:var(--ac);border-color:var(--ac)}.lg .f{background:var(--er);border-color:var(--er)}
+
+pre{margin:0;font:11.5px/1.65 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto;background:var(--sf);border-left:3px solid var(--ac);padding:8px 10px}
+.l-er{color:var(--er)}.l-wr{color:var(--wr)}.l-ok{color:var(--ok)}
+.gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.gal img{width:100%;height:110px;object-fit:cover;border-radius:6px;background:var(--sf);display:block;margin-bottom:6px}
+a{color:var(--ac)}
+</style></head><body>
+<nav id="nav"><h1>AOS console</h1><a data-p="setup" class="on">Setup</a><a data-p="res">Resources</a><a data-p="run">Run</a><a data-p="logs">Logs</a><a data-p="rep">Reports</a></nav>
+<main>
+<div class="top"><span id="st" class="b">idle</span><span class="sp"></span><span id="cnt"></span></div>
+
+<section class="pg on" id="setup"><div class="g2"><div>
+<div class="card"><h3>Tasks to run</h3><div class="big"><input id="n" type="number" min="1" max="100" value="5"><input id="nr" type="range" min="1" max="100" value="5"><span class="mu">total requests</span></div></div>
+<div class="card"><h3>Browsers</h3><div class="big"><input id="pb" type="number" min="1" max="100" value="10"><span class="mu">requests per browser</span></div><div class="note" id="pbn"></div></div>
+<div class="card"><h3>Phone <span class="mu" style="font-weight:400">(used when no rows are added below; new rows start with it)</span></h3><select id="prod" style="min-width:240px"></select></div>
+<div class="card"><h3>Color, storage and quantity</h3>
+<div class="mu" style="margin-bottom:8px">Optional. With no rows, the phone above is bought with rotating colors, 256GB, 1 phone each. Add rows to buy several phones in one run, for example 5 iPhone 18 Pro + 4 iPhone Air + 2 iPhone Duo. Total tasks becomes the sum of the rows.</div>
+<table id="mixt"></table><div class="bar" style="margin:8px 0 0"><button id="mix-add">Add option</button><span class="note" id="mixn" style="margin:0"></span></div></div>
+<div class="card"><h3>Card</h3><div class="seg"><label><input type="radio" name="cd" value="per_task" checked>Separate card per task</label><label><input type="radio" name="cd" value="single">Single card</label></div><div class="note" id="cdn" hidden>Every task will use the same card. Nothing cancels the other tasks when one succeeds, so duplicate orders are possible.</div></div>
+<div class="card"><h3>Address</h3><div class="seg"><label><input type="radio" name="ad" value="per_task" checked>Separate address per task</label><label><input type="radio" name="ad" value="single">Single address</label></div></div>
+<div class="card"><h3>Proxy</h3><div class="seg"><label><input type="radio" name="px" value="none" checked>No proxy</label><label><input type="radio" name="px" value="single">Single proxy</label><label><input type="radio" name="px" value="rotating">Rotating proxies</label></div><div class="note" id="pxn"></div></div>
+<div class="card"><h3>Runtime</h3><label><input type="checkbox" id="hl"> Headless browsers</label></div>
+</div>
+<div><div class="card pf" id="pf"></div><button class="p" id="go" style="width:100%">Start run</button><button id="halt" style="width:100%;margin-top:6px">Stop all</button><button id="mon" style="width:100%;margin-top:6px">Monitor, then start</button>
+<div class="card" style="margin-top:8px"><label style="font-size:12px;color:var(--mu)">Check every <input id="mi" type="number" min="2" max="60" value="5" style="width:60px"> seconds</label>
+<div class="note" style="margin-top:6px">Watches the phone on Apple's page. When its button changes from View pricing to Buy, all tasks start at once. Uses the proxy option above.</div><div id="mst" class="note"></div></div>
+<div id="msg" class="note"></div></div></div></section>
+
+<section class="pg" id="res">
+<div class="card"><h3>Import files</h3>
+<div class="mu" style="margin-bottom:6px">Choose any file name. It is saved in the project folder as cards.csv, addresses.csv or proxies.csv, replacing the current one. You can also add and edit cards and addresses below.</div>
+<div class="imp"><b>Cards</b><button data-k="cards">Choose file</button><span class="mu" id="up-cards"></span></div>
+<div class="imp"><b>Proxies</b><button data-k="proxies">Choose file</button><span class="mu" id="up-proxies"></span></div>
+<div class="imp"><b>Addresses</b><button data-k="addresses">Choose file</button><span class="mu" id="up-addresses"></span></div></div>
+
+<div class="card">
+<div class="bar" style="margin-bottom:8px"><h3 id="h-cd" style="margin:0">Cards</h3><span class="sp"></span><button class="p" id="add-cd">Add card</button></div>
+<div class="frm" id="cd-form" hidden>
+ <div class="fg">
+  <label>Card number<input id="c-num" inputmode="numeric" autocomplete="off"></label>
+  <label>Expiry (MM/YY)<input id="c-exp" autocomplete="off" placeholder="12/28" maxlength="7"></label>
+  <label>CVV<input id="c-cvv" type="password" inputmode="numeric" autocomplete="off" maxlength="4"></label>
+  <label>Name on card<input id="c-name" autocomplete="off" placeholder="As printed on the card"></label>
+ </div>
+ <div class="bar"><button class="p" id="c-save">Add card</button><button id="c-cancel">Cancel</button><span class="note" id="c-msg"></span></div>
+</div>
+<div style="overflow-x:auto"><table id="cd-tab"></table></div>
+</div>
+
+<div class="card">
+<div class="bar" style="margin-bottom:8px"><h3 id="h-ad" style="margin:0">Addresses</h3><span class="sp"></span><button class="p" id="add-ad">Add address</button></div>
+<div class="frm" id="ad-form" hidden>
+ <div class="fg">
+  <label>First name<input id="a-first" autocomplete="off"></label>
+  <label>Last name<input id="a-last" autocomplete="off"></label>
+  <label>Street / district<input id="a-street" autocomplete="off" placeholder="123 Example Road, Kwun Tong"></label>
+  <label>Flat / floor / building<input id="a-street2" autocomplete="off" placeholder="Flat A, 10/F, Example Building"></label>
+  <label>Email<input id="a-email" type="email" autocomplete="off"></label>
+  <label>Mobile phone<input id="a-phone" inputmode="tel" autocomplete="off" placeholder="8-digit Hong Kong number"></label>
+  <label class="ck"><input type="checkbox" id="a-biz"> Business address</label>
+ </div>
+ <div class="bar"><button class="p" id="a-save">Add address</button><button id="a-cancel">Cancel</button><span class="note" id="a-msg"></span></div>
+</div>
+<div style="overflow-x:auto"><table id="ad-tab"></table></div>
+</div>
+</section>
+
+<section class="pg" id="run"><div class="bar" id="sum"></div><div class="bar" id="rtry" style="display:none"></div><div class="card"><table id="rt"></table></div></section>
+
+<section class="pg" id="logs">
+<div class="bar" id="fl"></div>
+<div class="bar"><select id="lv"><option value="">All levels</option><option>ERROR</option><option>WARN</option><option>SUCCESS</option><option>INFO</option></select><input id="q" placeholder="Search log text"><label><input type="checkbox" id="live" checked> Live</label><span class="sp"></span><span class="lg"><span><i class="o"></i>done</span><span><i class="n"></i>now</span><span><i class="f"></i>failed</span><span><i></i>waiting</span></span><button class="d" data-clear="logs">Clear logs</button></div>
+<div class="row h" id="gh"></div><div id="grid"></div>
+<div class="mu" style="margin:6px 0 0">Click a task to open its log.</div>
+<div class="card" style="margin-top:14px"><h3>System log</h3><pre id="sys"></pre></div></section>
+
+<section class="pg" id="rep"><div class="card"><div class="bar" style="margin-bottom:8px"><h3 style="margin:0">Successful orders <span class="mu" id="ordn"></span></h3><span class="sp"></span><a href="/api/orders.csv" download><button class="p">Download CSV</button></a></div><div style="overflow-x:auto"><table id="ord"></table></div></div><div class="card"><h3>Failures</h3><div class="gal" id="fails"></div></div>
+<div class="card"><h3>Files</h3><div id="files"></div></div>
+<div class="card"><h3>Clear data</h3><div class="bar" style="margin:0"><button class="d" data-clear="logs">Clear logs</button><button class="d" data-clear="pdf">Clear PDFs</button><button class="d" data-clear="screenshots">Clear screenshots</button><button class="d" data-clear="all">Clear everything</button><span class="mu" id="cm"></span></div></div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const j=(u,o)=>fetch(u,o).then(r=>r.json());
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const val=n=>$(`input[name=${n}]:checked`).value;
+let R={cards:[],proxies:0,addresses:[]},T=[],STEPS=[],filter='all',open=null,buf=[],es=null,optErr='';
+let OPTS={},MIX=[];
+let CARDS=[],ADDRS=[],ce=null,ae=null;
+
+$$('#nav a').forEach(a=>a.onclick=()=>{$$('#nav a').forEach(x=>x.classList.toggle('on',x==a));$$('.pg').forEach(p=>p.classList.toggle('on',p.id==a.dataset.p))});
+
+function lc(l){return /\[(ERROR|CRITICAL)\]/.test(l)?'l-er':/\[WARN/.test(l)?'l-wr':/\[SUCCESS\]/.test(l)?'l-ok':''}
+function lines(arr){const lv=$('#lv').value,q=$('#q').value.toLowerCase();
+ return arr.filter(l=>(!lv||l.includes('['+lv))&&(!q||l.toLowerCase().includes(q))).map(l=>`<div class="${lc(l)}">${esc(l)}</div>`).join('')}
+
+function mixTotal(){return MIX.reduce((a,r)=>a+(+r.tasks||0),0)}
+function renderMix(){
+ const prods=Object.values(OPTS);
+ $('#mixt').innerHTML=MIX.length?'<tr><th>Phone</th><th>Color</th><th>Storage</th><th>Tasks</th><th>Phones per task</th><th></th></tr>'+MIX.map((r,i)=>{const o=OPTS[r.product]||{colors:[],storages:[]};
+  return `<tr><td><select data-i="${i}" data-f="product">${prods.map(p=>`<option value="${esc(p.key)}" ${p.key==r.product?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td><td><select data-i="${i}" data-f="color">${o.colors.map(c=>`<option ${c==r.color?'selected':''}>${esc(c)}</option>`).join('')}</select></td><td><select data-i="${i}" data-f="storage">${o.storages.map(c=>`<option ${c==r.storage?'selected':''}>${esc(c)}</option>`).join('')}</select></td><td><input type="number" min="1" max="200" value="${r.tasks}" data-i="${i}" data-f="tasks" style="width:70px"></td><td><input type="number" min="1" max="10" value="${r.quantity}" data-i="${i}" data-f="quantity" style="width:70px"></td><td><button class="d" data-del="${i}">Remove</button></td></tr>`}).join(''):'';
+ $$('#mixt [data-f]').forEach(e=>e.oninput=()=>{const r=MIX[+e.dataset.i],f=e.dataset.f;
+  if(f=='product'){const o=OPTS[e.value];r.product=e.value;r.color=o.colors[0];r.storage=o.storages[0];renderMix();return}
+  r[f]=f=='color'||f=='storage'?e.value:Math.max(1,+e.value||1);syncMix()});
+ $$('#mixt [data-del]').forEach(b=>b.onclick=()=>{MIX.splice(+b.dataset.del,1);renderMix();syncMix()});
+ syncMix()}
+function syncMix(){const on=MIX.length>0;$('#n').disabled=$('#nr').disabled=on;
+ if(on){const t=Math.min(mixTotal(),100);$('#n').value=$('#nr').value=t;$('#mixn').textContent=`${mixTotal()} tasks in total, ${MIX.reduce((a,r)=>a+r.tasks*r.quantity,0)} phones.`}else $('#mixn').textContent='';
+ preflight()}
+$('#mix-add').onclick=()=>{const o=OPTS[$('#prod').value];if(!o)return;MIX.push({product:$('#prod').value,color:o.colors[0],storage:o.storages[0],tasks:1,quantity:1});renderMix()};
+$('#n').oninput=()=>{$('#nr').value=$('#n').value;preflight()};
+$('#nr').oninput=()=>{$('#n').value=$('#nr').value;preflight()};
+function preflight(){const n=MIX.length?mixTotal():(+$('#n').value||0),cd=val('cd'),ad=val('ad'),px=val('px'),pb=Math.max(1,+$('#pb').value||1);
+ $('#cdn').hidden=cd!='single';
+ const br=n?Math.ceil(n/pb):0,P=+R.proxies||0;
+ $('#pbn').textContent=n?`${n} requests at ${pb} per browser = ${br} browser${br==1?'':'s'}.`:'';
+ $('#pxn').textContent=px=='none'?`${P} prox${P==1?'y':'ies'} loaded. Not used for this run.`:px=='single'?`${P} proxies loaded. The first one is used for every task.`:`${P} proxies loaded. Tasks take them in turn, starting again from the first when they run out.`;
+ const rot=(have,single)=>single||have>=n?'':have>0?' (rotated)':'';
+ const rows=[['Cards',1,R.cards.length,rot(R.cards.length,cd=='single')],['Addresses',1,R.addresses.length,rot(R.addresses.length,ad=='single')]];
+ if(px!='none')rows.push(['Proxies',1,P,rot(P,px=='single')]);
+ let bad=n<1||!$('#prod').value;
+ $('#pf').innerHTML='<h3>Preflight</h3>'+rows.map(([k,need,have,note])=>{const ok=have>=need;if(!ok)bad=true;
+  return `<div><span>${k}: need ${need}, have ${have}${note}</span><span class="b ${ok?'ok':'er'}">${ok?'OK':'none loaded'}</span></div>`}).join('')+`<div><span>Browsers to open</span><span class="b">${br}</span></div>`;
+ $('#go').disabled=$('#mon').disabled=bad||$('#st').dataset.run=='1';
+ if(optErr)$('#msg').textContent=optErr}
+$('#pb').oninput=preflight;
+$$('input[name=cd],input[name=ad],input[name=px]').forEach(e=>e.addEventListener('input',preflight));
+
+function runBody(extra){return Object.assign({product:MIX.length?MIX[0].product:$('#prod').value,task_count:MIX.length?mixTotal():+$('#n').value,proxy_mode:val('px'),per_browser:+$('#pb').value||10,card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked,mix:MIX.length?MIX:null},extra||{})}
+async function launch(body,label){const r=await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
+ $('#msg').textContent=r.ok?`${label} ${d.name} x ${d.tasks} tasks.`:'Could not start: '+(d.detail||r.status)}
+$('#go').onclick=()=>launch(runBody(),'Started');
+$('#mon').onclick=()=>launch(runBody({monitor:true,monitor_interval:+$('#mi').value||5}),'Monitoring');
+async function pollMonitor(){try{const m=await j('/api/monitor'),b=$('#mst');
+ if(m.state=='monitoring'){const ps=Object.values(m.products||{});b.innerHTML=`<b>Monitoring</b> | checks: ${m.checks}${m.last_check?' | last '+new Date(m.last_check*1000).toLocaleTimeString():''}<br>`+ps.map(p=>`${esc(p.name)}: ${p.available?'<b style="color:var(--ok)">Buy - started</b>':esc((p.actions||[]).join(' | ')||'waiting')}`).join('<br>')+`<br>${esc(m.message||'')}`}
+ else if(m.state=='launched')b.innerHTML=`<b style="color:var(--ok)">All products are live. Tasks started.</b>`;
+ else b.textContent=''}catch(e){}}
+async function loadOrders(){try{const o=(await j('/api/orders')).orders;$('#ordn').textContent=`(${o.length})`;
+ $('#ord').innerHTML='<tr><th>ID</th><th>Order</th><th>Phone</th><th>Color</th><th>Storage</th><th>Qty</th><th>Customer</th><th>Time</th></tr>'+(o.slice().reverse().map(r=>`<tr><td><b>${esc(r.unique_id)}</b></td><td>${esc(r.order_number)}</td><td>${esc(r.product)}</td><td>${esc(r.color)}</td><td>${esc(r.storage)}</td><td>${esc(r.quantity)}</td><td>${esc(r.customer)}</td><td>${esc(r.completed_at)}</td></tr>`).join('')||'<tr><td colspan=8 class="mu">No successful orders yet.</td></tr>')}catch(e){}}
+$('#halt').onclick=async()=>{if(confirm('Stop all tasks?')){await j('/api/stop',{method:'POST'});$('#msg').textContent='Stop signal sent.'}};
+
+/* ---------- resources: proxies, editable cards and addresses ---------- */
+async function api(url,method,body){
+ const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+ let d={};try{d=await r.json()}catch(e){}
+ return{ok:r.ok,d}}
+function setMsg(id,t,ok){const m=$(id);m.textContent=t;m.style.color=ok?'var(--ok)':'var(--er)'}
+
+async function loadRes(){R=await j('/api/resources');
+ const [c,a]=await Promise.all([j('/api/cards'),j('/api/addresses')]);
+ CARDS=c.cards;ADDRS=a.addresses;
+ $('#h-cd').textContent=`Cards (${CARDS.length})`;$('#h-ad').textContent=`Addresses (${ADDRS.length})`;
+ const pu=$('#up-proxies');if(pu&&!pu.dataset.m)pu.textContent=`${R.proxies} loaded (details are hidden)`;
+ renderCards();renderAddrs();preflight()}
+
+function renderCards(){
+ $('#cd-tab').innerHTML='<tr><th>#</th><th>Card number</th><th>Expiry</th><th>Name on card</th><th></th></tr>'+
+  (CARDS.map((c,i)=>`<tr><td>${i+1}</td><td>•••• •••• •••• ${esc(c.last4)}</td><td>${esc(c.expiry)}</td><td>${esc(c.name)}</td><td><button data-a="edit" data-i="${i}">Edit</button><button class="d" data-a="del" data-i="${i}">Delete</button></td></tr>`).join('')
+   ||'<tr><td colspan="5" class="mu">No cards yet. Press Add card.</td></tr>')}
+
+function openCard(i){ce=i;const c=i==null?null:CARDS[i];
+ $('#cd-form').hidden=false;
+ $('#c-num').value='';$('#c-cvv').value='';$('#c-exp').value=c?c.expiry:'';$('#c-name').value=c?c.name:'';
+ $('#c-num').placeholder=c?`Leave blank to keep •••• ${c.last4}`:'16-digit number';
+ $('#c-cvv').placeholder=c?'Leave blank to keep':'3 or 4 digits';
+ $('#c-save').textContent=c?'Save changes':'Add card';
+ setMsg('#c-msg','',true);$('#c-num').focus()}
+$('#add-cd').onclick=()=>openCard(null);
+$('#c-cancel').onclick=()=>{$('#cd-form').hidden=true;ce=null};
+$('#c-save').onclick=async()=>{
+ const body={number:$('#c-num').value,expiry:$('#c-exp').value,cvv:$('#c-cvv').value,name:$('#c-name').value};
+ const {ok,d}=await api(ce==null?'/api/cards':'/api/cards/'+ce,ce==null?'POST':'PUT',body);
+ if(!ok){setMsg('#c-msg',d.detail||'Could not save the card',false);return}
+ $('#cd-form').hidden=true;ce=null;await loadRes()};
+$('#cd-tab').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b)return;const i=+b.dataset.i;
+ if(b.dataset.a=='edit')openCard(i);
+ else if(confirm(`Delete the card ending ${CARDS[i].last4}?`)){await api('/api/cards/'+i,'DELETE');
+  if(ce!=null){$('#cd-form').hidden=true;ce=null}await loadRes()}};
+
+function renderAddrs(){
+ $('#ad-tab').innerHTML='<tr><th>#</th><th>First name</th><th>Last name</th><th>Street / district</th><th>Flat / floor / building</th><th>Email</th><th>Mobile phone</th><th>Business</th><th></th></tr>'+
+  (ADDRS.map((a,i)=>`<tr><td>${i+1}</td><td>${esc(a.firstName)}</td><td>${esc(a.lastName)}</td><td>${esc(a.street)}</td><td>${esc(a.street2)}</td><td>${esc(a.email)}</td><td>${esc(a.mobilePhone)}</td><td>${a.isBusinessAddress?'Yes':'No'}</td><td style="white-space:nowrap"><button data-a="edit" data-i="${i}">Edit</button><button class="d" data-a="del" data-i="${i}">Delete</button></td></tr>`).join('')
+   ||'<tr><td colspan="9" class="mu">No addresses yet. Press Add address.</td></tr>')}
+
+function openAddr(i){ae=i;const a=i==null?null:ADDRS[i];
+ $('#ad-form').hidden=false;
+ $('#a-first').value=a?a.firstName:'';$('#a-last').value=a?a.lastName:'';$('#a-street').value=a?a.street:'';
+ $('#a-street2').value=a?a.street2:'';$('#a-email').value=a?a.email:'';$('#a-phone').value=a?a.mobilePhone:'';
+ $('#a-biz').checked=a?a.isBusinessAddress:false;
+ $('#a-save').textContent=a?'Save changes':'Add address';
+ setMsg('#a-msg','',true);$('#a-first').focus()}
+$('#add-ad').onclick=()=>openAddr(null);
+$('#a-cancel').onclick=()=>{$('#ad-form').hidden=true;ae=null};
+$('#a-save').onclick=async()=>{
+ const body={firstName:$('#a-first').value,lastName:$('#a-last').value,street:$('#a-street').value,street2:$('#a-street2').value,
+  email:$('#a-email').value,mobilePhone:$('#a-phone').value,isBusinessAddress:$('#a-biz').checked};
+ const {ok,d}=await api(ae==null?'/api/addresses':'/api/addresses/'+ae,ae==null?'POST':'PUT',body);
+ if(!ok){setMsg('#a-msg',d.detail||'Could not save the address',false);return}
+ $('#ad-form').hidden=true;ae=null;await loadRes()};
+$('#ad-tab').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b)return;const i=+b.dataset.i;
+ if(b.dataset.a=='edit')openAddr(i);
+ else if(confirm(`Delete the address for ${ADDRS[i].firstName} ${ADDRS[i].lastName}?`)){await api('/api/addresses/'+i,'DELETE');
+  if(ae!=null){$('#ad-form').hidden=true;ae=null}await loadRes()}};
+
+$$('.imp button').forEach(b=>b.onclick=()=>{const k=b.dataset.k,f=document.createElement('input');f.type='file';f.accept='.csv,.txt,text/plain';
+ f.onchange=async()=>{const file=f.files[0];if(!file)return;
+  if(R[k].length&&!confirm(`Replace the ${R[k].length} ${k} currently loaded with ${file.name}?`))return;
+  const r=await fetch('/api/upload/'+k,{method:'POST',body:file}),d=await r.json();
+  $('#up-'+k).textContent=r.ok?`${file.name} saved as ${d.saved_as} (${d.rows} rows)`:(d.detail||'Upload failed');
+  $('#up-'+k).style.color=r.ok?'var(--ok)':'var(--er)';await loadRes()};f.click()});
+
+$$('[data-clear]').forEach(b=>b.onclick=async()=>{const w=b.dataset.clear;
+ if(!confirm(w=='all'?'Delete all logs, PDFs and screenshots?':`Delete all ${w}?`))return;
+ const r=await fetch('/api/clear/'+w,{method:'POST'}),d=await r.json();
+ $('#cm').textContent=r.ok?`Removed ${d.removed} files.`:d.detail;open=null;buf=[];
+ if(r.ok&&(w=='logs'||w=='all'))$('#sys').innerHTML='';await poll()});
+
+function badge(s){const c={success:'ok',failed:'er',running:'ac',waiting:''}[s];return `<span class="b ${c}">${s}</span>`}
+function now(t){const i=t.cells.findIndex(c=>c=='cur'||c=='bad');
+ if(t.status=='success')return['ok','Completed'];
+ if(t.status=='waiting')return['','Waiting to start'];
+ if(t.status=='failed')return['bad',i>=0?'Failed: '+STEPS[i]:'Failed'];
+ return['cur',i>=0?STEPS[i]:'Starting'] }
+
+const SEL=new Set();
+function renderRetry(fl,idle){const b=$('#rtry');
+ if(!fl.length||!idle){b.style.display='none';b.innerHTML='';return}
+ b.style.display='flex';
+ b.innerHTML=`<b style="color:var(--er)">${fl.length} task${fl.length>1?'s':''} failed.</b> Retry them to complete the orders: `+
+  `<button class="p" id="rt-all">Retry all failed (${fl.length})</button><button id="rt-sel" ${SEL.size?'':'disabled'}>Retry selected (${SEL.size})</button><button id="rt-pick">${SEL.size==fl.length?'Clear selection':'Select all failed'}</button><span class="note" id="rt-msg"></span>`;
+ const go=async ids=>{const r=await fetch('/api/retry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tasks:ids})});const d=await r.json();
+  $('#rt-msg').textContent=r.ok?`Retrying ${d.retrying.length} task(s)...`:'Could not retry: '+(d.detail||r.status);if(r.ok){SEL.clear();setTimeout(poll,800)}};
+ $('#rt-all').onclick=()=>go(fl);$('#rt-sel').onclick=()=>go([...SEL]);
+ $('#rt-pick').onclick=()=>{SEL.size==fl.length?SEL.clear():fl.forEach(i=>SEL.add(i));renderRetry(fl,idle);$$('#rt input[data-sel]').forEach(x=>x.checked=SEL.has(x.dataset.sel))}}
+function renderTasks(){
+ const c={success:0,running:0,failed:0,waiting:0};T.forEach(t=>c[t.status]++);
+ $('#cnt').innerHTML=`<span class="b ok">Success ${c.success}</span> <span class="b ac">Running ${c.running}</span> <span class="b er">Failed ${c.failed}</span> <span class="b">Waiting ${c.waiting}</span>`;
+ $('#sum').innerHTML=`<span class="b">${T.length} tasks</span>`;
+ const fl=T.filter(t=>t.status=='failed').map(t=>t.id);SEL.forEach(i=>{if(!fl.includes(i))SEL.delete(i)});
+ const idle=$('#st').dataset.run!='1';
+ $('#rt').innerHTML='<tr><th></th><th>Task</th><th>Status</th><th>Now</th><th>Evidence</th></tr>'+T.map(t=>`<tr><td>${t.status=='failed'&&idle?`<input type="checkbox" data-sel="${t.id}" ${SEL.has(t.id)?'checked':''}>`:''}</td><td>${t.id}</td><td>${badge(t.status)}</td><td>${esc(now(t)[1])}</td><td>${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">PDF</a> `:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Screenshot</a>`:''}</td></tr>`).join('');
+ $$('#rt input[data-sel]').forEach(b=>b.onchange=()=>{b.checked?SEL.add(b.dataset.sel):SEL.delete(b.dataset.sel);renderRetry(fl,idle)});
+ renderRetry(fl,idle);
+ $('#fl').innerHTML=[['all','All '+T.length],['success','Success '+c.success],['running','Running '+c.running],['failed','Failed '+c.failed],['waiting','Waiting '+c.waiting]].map(([k,l])=>`<button data-f="${k}" ${filter==k?'class="p"':''}>${l}</button>`).join('');
+ $$('#fl button').forEach(b=>b.onclick=()=>{filter=b.dataset.f;open=null;renderGrid()});
+ renderGrid();renderReports()}
+
+function renderGrid(){
+ const tpl=`64px 190px repeat(${STEPS.length||1},minmax(0,1fr))`;$('#gh').style.gridTemplateColumns=tpl;
+ $('#gh').innerHTML='<span>Task</span><span>Now</span>'+STEPS.map((s,i)=>`<span title="${esc(s)}">${i+1}. ${esc(s)}</span>`).join('');
+ $('#grid').innerHTML=T.filter(t=>filter=='all'||t.status==filter).map(t=>{const [k,l]=now(t);return `<div class="row" style="grid-template-columns:${tpl}" data-id="${t.id}"><b>${t.id.replace('task_','T')}</b><span class="now ${k}" title="${esc(l)}">${esc(l)}</span>${t.cells.map((c,i)=>`<span class="c ${c}" title="${esc(STEPS[i])}"><i></i></span>`).join('')}</div>`+
+  (open==t.id?`<div class="card" style="margin:4px 0"><pre id="lg"></pre><div class="bar" style="margin:8px 0 0">${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">Open PDF</a>`:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Open screenshot</a>`:''}<a href="/api/tasks/${t.id}/logs?lines=5000" target="_blank">Raw log</a></div></div>`:'')}).join('');
+ $$('.row[data-id]').forEach(r=>{r.onclick=r.oncontextmenu=async e=>{e.preventDefault();const id=r.dataset.id;open=open==id?null:id;buf=[];renderGrid();if(open){buf=(await j(`/api/tasks/${id}/logs`)).lines;paint()}}});
+ if(open)paint()}
+function paint(){const p=$('#lg');if(p){p.innerHTML=lines(buf);p.scrollTop=p.scrollHeight}}
+$('#lv').oninput=$('#q').oninput=paint;
+
+function renderReports(){
+ $('#fails').innerHTML=T.filter(t=>t.status=='failed').map(t=>`<div class="card" style="margin:0">${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank"><img src="/files/screenshots/${esc(t.shots[0])}"></a>`:'<img alt="">'}<b>${t.id}</b><div style="color:var(--er);font-size:12px">${esc(t.reason||t.last)}</div></div>`).join('')||'<span class="mu">No failures.</span>'}
+
+async function loadFiles(){const f=await j('/api/files');
+ $('#files').innerHTML=[['pdf','PDF'],['screenshots','Screenshots']].map(([k,l])=>`<div style="margin-bottom:8px"><b>${l}</b> (${f[k].length})<div>${f[k].map(n=>`<a href="/files/${k}/${esc(n)}" target="_blank">${esc(n)}</a>`).join(' &nbsp; ')}</div></div>`).join('')}
+
+async function poll(){try{const d=await j('/api/tasks');T=d.tasks;STEPS=d.steps;
+ const s=$('#st');s.dataset.run=d.running?'1':'0';s.className='b '+(d.running?'ac':'');s.textContent=d.running?'run active':'idle';
+ renderTasks();preflight();loadFiles();loadOrders();pollMonitor()}catch(e){}}
+
+function live(){if(es)es.close();es=new EventSource('/api/stream');
+ es.onmessage=e=>{if(!$('#live').checked)return;const m=JSON.parse(e.data);
+  if(m.task==open){buf.push(m.line);if(buf.length>1500)buf.shift();paint()}
+  if(!m.task.startsWith('task_')){const s=$('#sys');s.insertAdjacentHTML('beforeend',`<div class="${lc(m.line)}">${esc(m.line)}</div>`);s.scrollTop=s.scrollHeight}}}
+
+(async()=>{const o=await j('/api/options');optErr=o.error||'';o.products.forEach(p=>OPTS[p.key]=p);$('#prod').innerHTML=o.products.map(p=>`<option value="${esc(p.key)}">${esc(p.name)}</option>`).join('');
+ const s=await j('/api/system');$('#sys').innerHTML=s.lines.map(l=>`<div class="${lc(l)}">${esc(l)}</div>`).join('');
+ await loadRes();await poll();live();setInterval(poll,2500);setInterval(loadRes,15000)})();
+</script></body></html>

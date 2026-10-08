@@ -5,6 +5,9 @@ import logging
 import copy
 import os
 import csv
+import uuid
+import time
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 from playwright.async_api import async_playwright
 
@@ -300,12 +303,47 @@ def prompt_address_mode(available_addresses: List[ShippingAddress]) -> List[Ship
         print("❌ Invalid choice. Enter 1 or 2.")
 
 
+# ===== ORDER RECORDS =====
+
+ORDERS_CSV = Path(__file__).parent / "reports" / "orders.csv"
+ORDER_COLS = ["unique_id", "task_id", "order_number", "product", "color", "storage", "quantity",
+              "card_last4", "customer", "email", "completed_at"]
+UNIQUE_IDS: Dict[str, str] = {}   # task_id -> unique id of the current run
+TASK_META: Dict[str, Dict[str, Any]] = {}
+
+
+def record_order(config: UserTaskConfig, result: Dict[str, Any]):
+    """Append one row to reports/orders.csv for a successful task."""
+    ORDERS_CSV.parent.mkdir(parents=True, exist_ok=True)
+    new = not ORDERS_CSV.exists()
+    card = config.payment.cardNumber
+    m = TASK_META.get(config.task_id, {})
+    row = {
+        "unique_id": UNIQUE_IDS.get(config.task_id, config.task_id),
+        "task_id": config.task_id,
+        "order_number": result.get("order_number", ""),
+        "product": PRODUCT_REGISTRY.get(config.target_product, {}).get("name", config.target_product),
+        "color": m.get("color", config.phone_config.color.value),
+        "storage": m.get("storage", config.phone_config.storage.value),
+        "quantity": m.get("quantity", 1),
+        "card_last4": card[-4:] if card else "",
+        "customer": f"{config.shipping_address.firstName} {config.shipping_address.lastName}",
+        "email": config.shipping_address.email,
+        "completed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    with ORDERS_CSV.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=ORDER_COLS)
+        if new:
+            w.writeheader()
+        w.writerow(row)
+
+
 # ===== WORKER EXECUTION =====
 
 async def run_single_task(browser, task_config: UserTaskConfig) -> Dict[str, Any]:
     """Executes a single checkout task in an isolated Playwright BrowserContext."""
     task_id = task_config.task_id
-    logger.info(f"▶ Launching worker for {task_id}")
+    logger.info(f"▶ Launching worker for {task_id} (ID {UNIQUE_IDS.get(task_id, '-')})")
 
     context_kwargs = {
         "viewport": {"width": 1280, "height": 800},
@@ -334,6 +372,11 @@ async def run_single_task(browser, task_config: UserTaskConfig) -> Dict[str, Any
         automation = iPhoneAutomation(page, task_config)
         result = await automation.run()
         result["task_id"] = task_id
+        if result.get("status") == "success":
+            try:
+                record_order(task_config, result)
+            except Exception as e:
+                logger.error(f"Could not save order record for {task_id}: {e}")
         return result
     except Exception as e:
         logger.error(f"❌ Unhandled error in worker {task_id}: {e}")
@@ -357,30 +400,57 @@ async def run_concurrent_tasks(
         address_pool: List[ShippingAddress],
         headless: bool = False,
         only_tasks: Optional[List[str]] = None,
-        per_browser: int = 10
+        per_browser: int = 10,
+        mix: Optional[List[Dict[str, Any]]] = None,
+        run_id: Optional[str] = None
 ):
     """Launches 'num_tasks' parallel tasks mapped 1:1 with proxies, cards, and addresses."""
-    logger.info(f"🚀 Initializing {num_tasks} parallel checkout tasks for '{target_product}'...")
+    logger.info(f"🚀 Initializing {num_tasks} parallel checkout tasks...")
 
     product_info = PRODUCT_REGISTRY[target_product]
     valid_colors = product_info["colors"]
+
+    # Optional mix: rows of {color, storage, tasks, quantity}. Each row becomes that
+    # many tasks. Without a mix, colours cycle and storage/quantity stay at the defaults.
+    plan: List[Dict[str, Any]] = []
+    for row in (mix or []):
+        for _ in range(int(row.get("tasks", 1))):
+            plan.append({"product": row.get("product") or target_product, "color": row["color"],
+                         "storage": row["storage"], "quantity": int(row.get("quantity", 1))})
+    if plan:
+        num_tasks = len(plan)
+
+    run_id = run_id or (time.strftime("%y%m%d%H%M") + "-" + uuid.uuid4().hex[:4].upper())
+    unique_ids: Dict[str, str] = {}
+    meta: Dict[str, Dict[str, Any]] = {}
 
     task_configs: List[UserTaskConfig] = []
     for i in range(1, num_tasks + 1):
         config = copy.deepcopy(BASE_CONFIG)
         config.task_id = f"task_{i:03d}"
-        config.target_product = target_product
+        prod_key = plan[i - 1]["product"] if plan else target_product
+        task_info = PRODUCT_REGISTRY[prod_key]
+        config.target_product = prod_key
+        unique_ids[config.task_id] = f"{run_id}-{i:03d}"
 
         # Configure size parameter dynamically
         # (automation.py takes the real size from the registry's default_size)
-        if product_info.get("has_size"):
+        if task_info.get("has_size"):
             config.phone_config.size = PhoneSize.INCH_6_3
         else:
             config.phone_config.size = None
 
-        # Cycle available colors across tasks
-        assigned_color_str = valid_colors[(i - 1) % len(valid_colors)]
+        if plan:
+            choice = plan[i - 1]
+            assigned_color_str, storage_str, qty = choice["color"], choice["storage"], choice["quantity"]
+        else:
+            task_colors = task_info["colors"]
+            assigned_color_str = task_colors[(i - 1) % len(task_colors)]
+            storage_str, qty = config.phone_config.storage.value, 1
         config.phone_config.color = ColorOption(assigned_color_str)
+        config.phone_config.storage = StorageOption(storage_str)
+        config.phone_config.quantity = qty
+        meta[config.task_id] = {"product": prod_key, "color": assigned_color_str, "storage": storage_str, "quantity": qty}
 
         # Assign proxy safely (if proxies exist, cycle/assign; else default to None / DIRECT)
         if proxy_pool and len(proxy_pool) > 0:
@@ -402,6 +472,9 @@ async def run_concurrent_tasks(
             config.shipping_address = assigned_addr
 
         task_configs.append(config)
+
+    UNIQUE_IDS.update(unique_ids)
+    TASK_META.update(meta)
 
     # Retry run: keep each task's own card/address/colour, run only the chosen ones.
     if only_tasks:
