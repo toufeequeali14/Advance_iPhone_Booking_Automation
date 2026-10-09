@@ -6,3 +6,4 @@ reports/
 run_config.json
 venv/
 monitor_status.json
+run_manifest.json

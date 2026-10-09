@@ -1,3 +1,4 @@
+# api_server.py
 import asyncio, csv, io, json, os, re, signal, subprocess, sys, threading, time
 from pathlib import Path
 from typing import Literal, Optional
@@ -6,10 +7,12 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import order_planner as op
+
 ROOT = Path(__file__).parent
 REPORTS = ROOT / "reports"
-LOGS, PDFS, SHOTS = REPORTS / "logs", REPORTS / "pdf", REPORTS / "screenshots"
-for d in (LOGS, PDFS, SHOTS):
+LOGS, PDFS, SHOTS, CSVS = REPORTS / "logs", REPORTS / "pdf", REPORTS / "screenshots", REPORTS / "csv"
+for d in (LOGS, PDFS, SHOTS, CSVS):
     d.mkdir(parents=True, exist_ok=True)
 
 # Log format: [2026-10-06 15:01:18] [task_001] [INFO] message
@@ -17,6 +20,9 @@ for d in (LOGS, PDFS, SHOTS):
 LINE_RX = re.compile(r"^\[([^\]]+)\] \[([^\]]+)\] \[(\w+)\]")
 STEP_RX = re.compile(r"STEP\s+(\d+)\s*:\s*(.+)")
 ORDER_RX = re.compile(r"\bW\d{8,}\b")
+# Markers written by automation.py
+PLACE_MARK = "PLACE_CLICKED"      # Place Order was clicked: an order may exist
+DECLINE_MARK = "DECLINED:"        # the site rejected card/address: no order exists
 # Shown as columns before any task starts. Names found in the logs override these.
 DEFAULT_STEPS = [
     "Navigate to Product Page", "Select Color", "Select Storage", "Select Trade-In Option",
@@ -27,8 +33,9 @@ BAD = ("ERROR", "CRITICAL")
 
 app = FastAPI(title="AOS dashboard")
 proc: Optional[subprocess.Popen] = None
-retrying: Optional[set] = None  # task ids of the current retry run (None = full run)
+retrying: Optional[set] = None  # task ids of the current retry/shortfall run (None = full run)
 OLD_LOGS = REPORTS / "previous_attempts"
+ORDERS_CSV = REPORTS / "orders.csv"
 
 
 def tail(p: Path, n=256_000) -> str:
@@ -39,16 +46,32 @@ def tail(p: Path, n=256_000) -> str:
         return f.read().decode("utf-8", errors="replace")
 
 
-def files_for(folder: Path, task_id: str):
-    return sorted(
-        (f.name for f in folder.iterdir() if f.is_file() and task_id in f.name),
-        reverse=True,
-    )
+def files_for(folder: Path, key: str):
+    """Files whose name contains the order's unique id (unique across runs)."""
+    if not key:
+        return []
+    return sorted((f.name for f in folder.iterdir() if f.is_file() and key in f.name), reverse=True)
 
 
-def summarize(p: Path, run_active: bool) -> dict:
+def run_active() -> bool:
+    return bool(proc and proc.poll() is None)
+
+
+def ledger() -> dict:
+    """unique_id -> order number for every placed order (survives clearing logs)."""
+    if not ORDERS_CSV.exists():
+        return {}
+    try:
+        with ORDERS_CSV.open(encoding="utf-8", newline="") as f:
+            return {r["unique_id"]: r.get("order_number", "") for r in csv.DictReader(f) if r.get("unique_id")}
+    except Exception:
+        return {}
+
+
+def summarize(p: Path, run_on: bool, tid: str) -> dict:
     lines = [l for l in tail(p).splitlines() if l.strip()]
     names, cur, level, errs = {}, 0, "", []
+    placed, declined, ended_bad = False, "", False
     for l in lines:
         m = LINE_RX.match(l)
         if m:
@@ -60,32 +83,82 @@ def summarize(p: Path, run_active: bool) -> dict:
             n = int(st.group(1))
             names[n] = st.group(2).strip()
             cur = max(cur, n)
+        if PLACE_MARK in l:
+            placed = True
+        if DECLINE_MARK in l:
+            declined = l.split(DECLINE_MARK, 1)[1].strip()
+        if "AUTOMATION FAILED" in l:
+            ended_bad = True
     order = next((m.group(0) for l in reversed(lines) if (m := ORDER_RX.search(l))), None)
-    active = run_active or (time.time() - p.stat().st_mtime) < 30
-    if run_active and retrying is not None and p.stem not in retrying:
+    active = run_on or (time.time() - p.stat().st_mtime) < 30
+    if run_on and retrying is not None and tid not in retrying:
         active = False  # a retry run is going, but not for this task
-    reason = errs[-1][-160:] if errs else ""
+    real = [e for e in errs if "=====" not in e]
+    reason = LINE_RX.sub("", real[-1]).strip()[-160:] if real else ""
     if order:
         status = "success"
     elif not lines:
         status = "waiting"
-    elif level in BAD:
+    elif ended_bad or level in BAD:
         status = "failed"
     elif active:
         status = "running"
     else:
         status, reason = "failed", reason or "ended without an order number"
-    return {
-        "id": p.stem, "status": status, "cur": cur, "names": names, "order": order,
-        "last": lines[-1][-160:], "reason": reason, "errors": len(errs),
-        "pdfs": files_for(PDFS, p.stem), "shots": files_for(SHOTS, p.stem),
-    }
+    kind = ""
+    if status == "failed":
+        # declined: site rejected card/address, safe to retry.  unverified: Place Order was
+        # clicked and the result is unknown, an order may exist.  failed: never got that far.
+        kind = "declined" if declined else "unverified" if placed else "failed"
+        if declined:
+            reason = declined[:160]
+        elif kind == "unverified":
+            reason = reason or "stopped after Place Order was clicked"
+    return {"status": status, "cur": cur, "names": names, "order": order, "kind": kind,
+            "last": lines[-1][-160:] if lines else "", "reason": reason, "errors": len(errs)}
+
+
+def task_rows():
+    """Every order of the manifest with its live status (logs + ledger)."""
+    active = run_active()
+    m = op.load()
+    done = ledger()
+    rows = []
+    for o in m["orders"]:
+        p = next(LOGS.rglob(f'{o["task_id"]}.log'), None)
+        if p:
+            t = summarize(p, active, o["task_id"])
+        else:
+            # no log yet: waiting only if this order is part of the run that is going now;
+            # otherwise it never started (run stopped or crashed) and can be retried
+            queued = active and (retrying is None or o["task_id"] in retrying)
+            t = {"status": "waiting" if queued else "failed", "cur": 0, "names": {}, "order": None,
+                 "kind": "" if queued else "failed", "last": "", "errors": 0,
+                 "reason": "" if queued else "never started (the run stopped before this order began)"}
+        if o["unique_id"] in done and t["status"] != "success":
+            t.update(status="success", order=done[o["unique_id"]] or None, kind="", reason="")
+        uid = o["unique_id"]
+        t.update(id=o["task_id"], unique_id=uid, line=o["line"], qty=o["qty"],
+                 superseded=o.get("state") == "superseded",
+                 pdfs=files_for(PDFS, uid), shots=files_for(SHOTS, uid), csvs=files_for(CSVS, uid))
+        rows.append(t)
+    return m, rows
+
+
+def line_stats(l: dict, rows: list) -> dict:
+    live = [t for t in rows if t["line"] == l["idx"] and not t["superseded"]]
+    qty = lambda f: sum(t["qty"] for t in live if f(t))
+    done = qty(lambda t: t["status"] == "success")
+    running = qty(lambda t: t["status"] in ("running", "waiting"))
+    unver = qty(lambda t: t["kind"] == "unverified")
+    failed = qty(lambda t: t["status"] == "failed" and t["kind"] != "unverified")
+    return {"done_phones": done, "running_phones": running, "unverified_phones": unver,
+            "failed_phones": failed, "shortfall": max(0, l["wanted"] - done - running - unver)}
 
 
 @app.get("/api/tasks")
 def tasks():
-    active = bool(proc and proc.poll() is None)
-    items = [summarize(p, active) for p in sorted(LOGS.rglob("*.log")) if p.stem.startswith("task_")]
+    m, items = task_rows()
     total = max([t["cur"] for t in items] + [len(DEFAULT_STEPS)])
     names = {}
     for t in items:
@@ -100,7 +173,11 @@ def tasks():
             for n in range(1, total + 1)
         ]
     default = lambda n: DEFAULT_STEPS[n - 1] if n <= len(DEFAULT_STEPS) else f"Step {n}"
-    return {"steps": [names.get(n) or default(n) for n in range(1, total + 1)], "tasks": items, "running": active}
+    lines = []
+    for l in m["lines"]:
+        lines.append({**l, "name": op.PRODUCT_REGISTRY[l["product"]]["name"], **line_stats(l, items)})
+    return {"steps": [names.get(n) or default(n) for n in range(1, total + 1)], "tasks": items,
+            "lines": lines, "run_id": m["run_id"], "running": run_active()}
 
 
 @app.get("/api/tasks/{task_id}/logs")
@@ -176,11 +253,12 @@ def resources():
 @app.get("/api/options")
 def options():
     try:
-        # Side-effect-free module: importing automation.py here would open
-        # global_run.log in this process and block deleting it on Windows.
-        from product_registry import PRODUCT_REGISTRY
-        return {"products": [{"key": k, "name": v["name"], "colors": v["colors"], "storages": v["storages"]}
-                             for k, v in PRODUCT_REGISTRY.items()]}
+        reg = op.PRODUCT_REGISTRY
+        return {"products": [{
+            "key": k, "name": v["name"], "colors": v["colors"], "storages": v["storages"],
+            # max phones per order for every color:storage of this product
+            "limits": {f"{c}:{s}": op.max_qty_for(k, c, s) for c in v["colors"] for s in v["storages"]},
+        } for k, v in reg.items()]}
     except Exception as e:
         return {"products": [], "error": f"Could not load PRODUCT_REGISTRY from product_registry.py: {e}"}
 
@@ -188,15 +266,14 @@ def options():
 @app.get("/api/files")
 def files():
     def ls(d): return sorted((f.name for f in d.iterdir() if f.is_file()), reverse=True)
-    return {"pdf": ls(PDFS), "screenshots": ls(SHOTS)}
+    return {"pdf": ls(PDFS), "csv": ls(CSVS), "screenshots": ls(SHOTS)}
 
 
 class RunConfig(BaseModel):
-    product: str
-    task_count: int
+    lines: list = []                       # [{product, color, storage, wanted, per_order}]
     proxy_mode: Literal["none", "single", "rotating"] = "none"
     per_browser: int = 10
-    mix: Optional[list] = None
+    max_windows: int = 0                   # 0 = all orders at once
     monitor: bool = False
     monitor_interval: float = 5
     card_mode: Literal["per_task", "single"] = "per_task"
@@ -206,35 +283,53 @@ class RunConfig(BaseModel):
 
 
 class RetryIn(BaseModel):
-    tasks: Optional[list] = None  # None or empty = every failed task
+    tasks: Optional[list] = None   # None = every failed order
+    force: bool = False            # also retry unverified orders
+    fresh_card: bool = False       # declined orders get an unused card
 
 
-def run_active() -> bool:
-    return bool(proc and proc.poll() is None)
+class ShortfallIn(BaseModel):
+    lines: Optional[list] = None   # None = every line with a shortfall
 
 
-def _launch(cfg: RunConfig):
-    global proc
-    try:
-        from product_registry import PRODUCT_REGISTRY
-    except Exception as e:
-        raise HTTPException(500, f"Could not load product_registry.py: {e}")
-    if cfg.product not in PRODUCT_REGISTRY:
-        raise HTTPException(400, f"unknown product '{cfg.product}'")
-    if cfg.mix:
-        for r in cfg.mix:
-            r["product"] = r.get("product") or cfg.product
-            if r["product"] not in PRODUCT_REGISTRY:
-                raise HTTPException(400, f"unknown product '{r['product']}'")
-            info = PRODUCT_REGISTRY[r["product"]]
-            if r.get("color") not in info["colors"]:
-                raise HTTPException(400, f"color '{r.get('color')}' is not available for {info['name']}")
-            if r.get("storage") not in info["storages"]:
-                raise HTTPException(400, f"storage '{r.get('storage')}' is not available for {info['name']}")
-            if not (1 <= int(r.get("tasks", 0)) <= 200) or not (1 <= int(r.get("quantity", 1)) <= 10):
-                raise HTTPException(400, "each row needs 1-200 tasks and a quantity of 1-10")
-        cfg.task_count = sum(int(r["tasks"]) for r in cfg.mix)
-    cfg.monitor_interval = max(2.0, float(cfg.monitor_interval))
+def pools_for(cfg: RunConfig) -> dict:
+    cards, addrs = len(read_rows("cards.csv")), len(read_rows("addresses.csv"))
+    proxies = len(read_rows("proxies.csv") or read_rows("proxies.txt"))
+    if cfg.card_mode == "single":
+        cards = min(cards, 1)
+    if cfg.address_mode == "single":
+        addrs = min(addrs, 1)
+    proxies = 0 if cfg.proxy_mode == "none" else min(proxies, 1) if cfg.proxy_mode == "single" else proxies
+    return {"cards": cards, "addresses": addrs, "proxies": proxies}
+
+
+def load_cfg() -> RunConfig:
+    f = ROOT / "run_config.json"
+    if not f.exists():
+        raise HTTPException(400, "there is no previous run")
+    return RunConfig(**json.loads(f.read_text()))
+
+
+def archive_logs(ids=None):
+    """Move task logs aside so the new attempt starts clean."""
+    OLD_LOGS.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    for p in list(LOGS.rglob("task_*.log")):
+        if ids is not None and p.stem not in ids:
+            continue
+        try:
+            p.replace(OLD_LOGS / f"{p.stem}_{stamp}.log")
+        except OSError:
+            try:
+                p.write_text("")
+            except OSError:
+                pass
+
+
+def _spawn(cfg: RunConfig, only: Optional[list]):
+    global proc, retrying
+    cfg.retry_tasks = only
+    retrying = set(only) if only else None
     (ROOT / "run_config.json").write_text(cfg.model_dump_json(indent=2))
     kw = {"cwd": ROOT}
     if os.name == "nt":
@@ -242,48 +337,93 @@ def _launch(cfg: RunConfig):
     else:
         kw["start_new_session"] = True
     proc = subprocess.Popen([sys.executable, "headless_runner.py"], **kw)
-    return {"pid": proc.pid, "product": cfg.product, "name": PRODUCT_REGISTRY[cfg.product]["name"], "tasks": cfg.task_count}
+    return proc.pid
 
 
 @app.post("/api/start")
 def start(cfg: RunConfig):
-    global retrying
     if run_active():
         raise HTTPException(409, "a run is already active")
-    cfg.retry_tasks = None
-    retrying = None
-    return _launch(cfg)
+    try:
+        lines = op.validate_lines(cfg.lines)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    cfg.monitor_interval = max(2.0, float(cfg.monitor_interval))
+    cfg.max_windows = max(0, int(cfg.max_windows or 0))
+    pools = pools_for(cfg)
+    if pools["cards"] < 1:
+        raise HTTPException(400, "no cards loaded (Resources page)")
+    if pools["addresses"] < 1:
+        raise HTTPException(400, "no addresses loaded (Resources page)")
+    if cfg.proxy_mode != "none" and pools["proxies"] < 1:
+        raise HTTPException(400, "proxies are turned on but none are loaded")
+    m = op.new_manifest(lines, pools)
+    op.save(m)
+    archive_logs()
+    cfg.lines = lines
+    pid = _spawn(cfg, None)
+    return {"pid": pid, "run_id": m["run_id"], "orders": len(m["orders"]),
+            "phones": sum(l["wanted"] for l in lines)}
 
 
 @app.post("/api/retry")
 def retry(body: RetryIn):
-    """Re-run failed tasks only. Each keeps its own card, address and colour."""
-    global retrying
+    """Rerun failed orders. Same order id, quantity, card, address and proxy.
+    Unverified orders (Place Order was clicked, result unknown) need force=true."""
     if run_active():
         raise HTTPException(409, "a run is already active")
-    cfg_file = ROOT / "run_config.json"
-    if not cfg_file.exists():
-        raise HTTPException(400, "there is no previous run to retry")
-    cfg = RunConfig(**json.loads(cfg_file.read_text()))
-    logs = {p.stem: p for p in LOGS.rglob("task_*.log")}
-    failed = {i for i, p in logs.items() if summarize(p, False)["status"] == "failed"}
-    ids = [t for t in (body.tasks or sorted(failed)) if t in failed]
+    cfg = load_cfg()
+    m, rows = task_rows()
+    failed = {t["id"]: t for t in rows if t["status"] == "failed" and not t["superseded"]}
+    if body.tasks:
+        want = [i for i in body.tasks if i in failed]
+    else:
+        want = [i for i, t in failed.items() if t["kind"] != "unverified" or body.force]
+    skipped = [i for i in want if failed[i]["kind"] == "unverified" and not body.force]
+    ids = sorted(i for i in want if i not in skipped)
     if not ids:
-        raise HTTPException(400, "no failed tasks to retry")
-    # Keep the old log for reference so the new attempt starts clean.
-    OLD_LOGS.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    for i in ids:
-        try:
-            logs[i].replace(OLD_LOGS / f"{i}_{stamp}.log")
-        except OSError:
-            try:
-                logs[i].write_text("")
-            except OSError:
-                pass
-    cfg.retry_tasks = ids
-    retrying = set(ids)
-    return {**_launch(cfg), "retrying": ids}
+        raise HTTPException(400, "no failed orders to retry" + (
+            " (unverified orders need confirmation)" if skipped else ""))
+    if body.fresh_card:
+        pools = pools_for(cfg)
+        for o in m["orders"]:
+            if o["task_id"] in ids and failed[o["task_id"]]["kind"] == "declined":
+                op.reassign_card(m, o, pools["cards"])
+        op.save(m)
+    archive_logs(set(ids))
+    _spawn(cfg, ids)
+    return {"retrying": ids, "skipped": skipped}
+
+
+@app.post("/api/shortfall")
+def shortfall(body: ShortfallIn):
+    """New orders for phones still missing: wanted - done - running - unverified.
+    Failed and declined orders of that line are replaced (their Retry goes away).
+    New orders take unused cards and addresses first."""
+    if run_active():
+        raise HTTPException(409, "a run is already active")
+    cfg = load_cfg()
+    m, rows = task_rows()
+    pools = pools_for(cfg)
+    by_id = {t["id"]: t for t in rows}
+    new_ids = []
+    for l in m["lines"]:
+        if body.lines and l["idx"] not in body.lines:
+            continue
+        need = line_stats(l, rows)["shortfall"]
+        if need <= 0:
+            continue
+        for o in m["orders"]:
+            t = by_id[o["task_id"]]
+            if o["line"] == l["idx"] and t["status"] == "failed" and t["kind"] != "unverified" \
+                    and o.get("state", "active") == "active":
+                o["state"] = "superseded"
+        new_ids += [o["task_id"] for o in op.add_orders(m, l, op.split_line(need, l["per_order"]), pools)]
+    if not new_ids:
+        raise HTTPException(400, "no shortfall to fill")
+    op.save(m)
+    _spawn(cfg, new_ids)
+    return {"started": new_ids}
 
 
 @app.get("/api/monitor")
@@ -298,9 +438,6 @@ def monitor_status():
     return d
 
 
-ORDERS_CSV = REPORTS / "orders.csv"
-
-
 @app.get("/api/orders")
 def orders():
     if not ORDERS_CSV.exists():
@@ -311,7 +448,8 @@ def orders():
 
 @app.get("/api/orders.csv")
 def orders_csv(run: Optional[str] = None):
-    """Download successful orders. ?run=<prefix of unique id> limits it to one run."""
+    """Download successful orders. ?run=<prefix of unique id> limits it:
+    '<run id>' = one run, '<run id>-L01-' = one line."""
     if not ORDERS_CSV.exists():
         raise HTTPException(404, "no successful orders yet")
     lines = ORDERS_CSV.read_text(encoding="utf-8").splitlines()
@@ -356,6 +494,8 @@ async def upload(kind: str, request: Request):
 
 # ---------- editable cards / addresses (cards.csv, addresses.csv) ----------
 # Rows are edited in place by position; comment lines (#) and other rows are kept.
+# Orders refer to cards and addresses by row position: editing the order of rows between
+# a run and its retry changes which card an order uses.
 _file_lock = threading.Lock()
 
 
@@ -458,8 +598,9 @@ def _card_row(c: CardIn, old=None):
     if old is not None:  # editing: blank number / CVV keeps the saved one
         number = number or _digits(old[0] if old else "")
         cvv = cvv or _digits(old[2] if len(old) > 2 else "")
-    if not 12 <= len(number) <= 19:
-        raise HTTPException(400, "Card number must have 12 to 19 digits")
+    # automation.py's validate() requires exactly 16 digits, so reject anything else here
+    if len(number) != 16:
+        raise HTTPException(400, "Card number must have 16 digits")
     if not 3 <= len(cvv) <= 4:
         raise HTTPException(400, "CVV must have 3 or 4 digits")
     return [number, _norm_expiry(c.expiry), cvv, c.name.replace(",", " ").strip()]
@@ -579,7 +720,7 @@ def _remove(f: Path) -> bool:
 
 @app.post("/api/clear/{what}")
 def clear(what: str):
-    targets = {"logs": LOGS, "pdf": PDFS, "screenshots": SHOTS}
+    targets = {"logs": LOGS, "pdf": PDFS, "csv": CSVS, "screenshots": SHOTS}
     names = list(targets) if what == "all" else [what]
     if any(n not in targets for n in names):
         raise HTTPException(404, "unknown target")

@@ -1,75 +1,71 @@
-"""Runs concurrent_main without terminal prompts, using run_config.json written by the dashboard."""
-import asyncio, json, os
+# headless_runner.py
+"""Runs the orders in run_manifest.json without terminal prompts.
+Settings come from run_config.json (written by the dashboard); orders, quantities and the
+card / address / proxy of each order come from the manifest."""
+import asyncio
+import json
 from pathlib import Path
 
 import concurrent_main as cm
 import monitor
-from product_registry import PRODUCT_REGISTRY
+import order_planner as op
 
-cfg = json.loads((Path(__file__).parent / "run_config.json").read_text())
+ROOT = Path(__file__).parent
+cfg = json.loads((ROOT / "run_config.json").read_text())
+manifest = op.load()
+lines = manifest["lines"]
+line_by_idx = {l["idx"]: l for l in lines}
 
-product = cfg["product"]
-mix = cfg.get("mix") or None
-for key in {product, *(r.get("product") or product for r in (mix or []))}:
-    if key not in PRODUCT_REGISTRY:
-        raise SystemExit(f"Unknown product {key!r}. Available: {list(PRODUCT_REGISTRY)}")
-total = sum(int(r["tasks"]) for r in mix) if mix else cfg["task_count"]
-cm.logger.info(f"Dashboard run: product={product} ({PRODUCT_REGISTRY[product]['name']}), tasks={total}, "
-               f"proxy={cfg['proxy_mode']}, per_browser={cfg.get('per_browser', 10)}, "
-               f"card={cfg['card_mode']}, address={cfg['address_mode']}, monitor={bool(cfg.get('monitor'))}")
+only = set(cfg.get("retry_tasks") or [])
+orders = [o for o in manifest["orders"]
+          if o.get("state", "active") == "active" and (not only or o["task_id"] in only)]
+if not orders:
+    raise SystemExit("The manifest has no orders to run.")
+
+cm.logger.info(
+    f"Dashboard run {manifest['run_id']}: {len(orders)} order(s) / {sum(o['qty'] for o in orders)} phone(s), "
+    f"proxy={cfg['proxy_mode']}, per_browser={cfg.get('per_browser', 10)}, "
+    f"max_windows={cfg.get('max_windows') or 'all'}, card={cfg['card_mode']}, "
+    f"address={cfg['address_mode']}, monitor={bool(cfg.get('monitor'))}")
 
 proxies = cm.load_proxies_from_csv("proxies.csv") if cfg["proxy_mode"] != "none" else []
 if cfg["proxy_mode"] != "none" and not proxies:
     raise SystemExit("Proxies are turned on but no proxies are loaded. Add proxies.csv or turn proxies off.")
 if cfg["proxy_mode"] == "single":
-    proxies = proxies[:1]  # rotating uses the whole list, one per task in turn
+    proxies = proxies[:1]
 cards = cm.load_cards_from_csv("cards.csv")
 addrs = cm.load_addresses_from_csv("addresses.csv")
 if cfg["card_mode"] == "single":
     cards = cards[:1]
 if cfg["address_mode"] == "single":
     addrs = addrs[:1]
+if not cards or not addrs:
+    raise SystemExit("cards.csv and addresses.csv must each have at least one row.")
 
 headless = bool(cfg.get("headless", False))
-
-import time, uuid
-RUN_ID = time.strftime("%y%m%d%H%M") + "-" + uuid.uuid4().hex[:4].upper()
-only = cfg.get("retry_tasks") or None
+cm.set_max_windows(cfg.get("max_windows", 0))
 
 
-def run_tasks(only_tasks):
-    return cm.run_concurrent_tasks(
-        target_product=product,
-        num_tasks=cfg["task_count"],
-        proxy_pool=proxies,
-        card_pool=cards,
-        address_pool=addrs,
-        headless=headless,
-        per_browser=int(cfg.get("per_browser", 10)),
-        only_tasks=only_tasks,
-        mix=mix,
-        run_id=RUN_ID,
-    )
+def run_orders(batch):
+    return cm.run_orders(batch, lines, proxies, cards, addrs,
+                         headless=headless, per_browser=int(cfg.get("per_browser", 10)))
 
 
 async def main():
     if cfg.get("monitor") and not only:
         monitor.clear_status()
-        # Task numbers follow the order of the rows, so each product owns a fixed set of ids.
-        by_product, n = {}, 0
-        for r in (mix or [{"product": product, "tasks": cfg["task_count"]}]):
-            ids = [f"task_{n + k + 1:03d}" for k in range(int(r["tasks"]))]
-            n += len(ids)
-            by_product.setdefault(r.get("product") or product, []).extend(ids)
+        by_product = {}
+        for o in orders:
+            by_product.setdefault(line_by_idx[o["line"]]["product"], []).append(o)
 
         async def go(prod):
-            await run_tasks(by_product[prod])
+            await run_orders(by_product[prod])
 
         launched = await monitor.watch_products(
             list(by_product), proxies, cfg["proxy_mode"] == "rotating",
             cfg.get("monitor_interval", 5), headless, cm.logger, go)
         await asyncio.gather(*launched)
     else:
-        await run_tasks(only)
+        await run_orders(orders)
 
 asyncio.run(main())

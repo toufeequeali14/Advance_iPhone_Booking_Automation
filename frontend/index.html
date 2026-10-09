@@ -21,12 +21,12 @@ button{cursor:pointer}button.p{background:var(--ac);color:#fff;border-color:var(
 .seg{display:flex;gap:6px;flex-wrap:wrap}.seg label{border:1px solid var(--ln);border-radius:6px;padding:5px 10px;cursor:pointer}
 .seg input{display:none}.seg label:has(input:checked){border-color:var(--ac);background:var(--sf);color:var(--ac)}
 .note{color:var(--wr);font-size:12px;margin-top:6px}.mu{color:var(--mu)}
-.pf div{display:flex;justify-content:space-between;padding:4px 0}
+.pf div{display:flex;justify-content:space-between;gap:8px;padding:4px 0}
 table{width:100%;border-collapse:collapse}th{text-align:left;color:var(--mu);font-weight:500;padding:5px 6px;border-bottom:1px solid var(--ln)}td{padding:6px;border-bottom:1px solid var(--ln)}
 td button{padding:2px 8px;font-size:12px;margin-right:4px}
 .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 .imp{display:grid;grid-template-columns:90px auto 1fr;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--ln)}
-.big{display:flex;gap:12px;align-items:center}.big input[type=number]{width:84px;font-size:18px}.big input[type=range]{flex:1;padding:0}
+.big{display:flex;gap:12px;align-items:center}.big input[type=number]{width:84px;font-size:18px}
 
 .frm{border:1px solid var(--ln);border-radius:8px;padding:10px;margin-bottom:10px;background:var(--sf)}
 .fg{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:8px}
@@ -35,6 +35,17 @@ td button{padding:2px 8px;font-size:12px;margin-right:4px}
 .fg label.ck{flex-direction:row;align-items:center;gap:6px;font-size:13px;color:var(--tx)}
 .fg label.ck input{width:auto}
 .frm .bar{margin:0}.frm .note{margin:0}
+
+/* order lines (setup) and line cards (run) */
+#lines select{max-width:150px}#lines input[type=number]{width:80px}
+.res{white-space:nowrap}.res.bad{color:var(--er)}
+.pbar{height:8px;background:var(--sf);border-radius:4px;overflow:hidden;min-width:120px;flex:1;max-width:320px}
+.pbar i{display:block;height:100%;background:var(--ok)}
+.lh{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.lh .t{font-weight:600}
+.lsub{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.ltab{margin-top:8px;overflow-x:auto}
+tr.old td{color:var(--mu);font-size:12px}
 
 .row{display:grid;align-items:center;border-bottom:1px solid var(--ln);cursor:pointer;padding:2px 0}
 .row.h{cursor:default;align-items:end;padding-bottom:6px}
@@ -67,20 +78,20 @@ a{color:var(--ac)}
 <div class="top"><span id="st" class="b">idle</span><span class="sp"></span><span id="cnt"></span></div>
 
 <section class="pg on" id="setup"><div class="g2"><div>
-<div class="card"><h3>Tasks to run</h3><div class="big"><input id="n" type="number" min="1" max="100" value="5"><input id="nr" type="range" min="1" max="100" value="5"><span class="mu">total requests</span></div></div>
-<div class="card"><h3>Browsers</h3><div class="big"><input id="pb" type="number" min="1" max="100" value="10"><span class="mu">requests per browser</span></div><div class="note" id="pbn"></div></div>
-<div class="card"><h3>Phone <span class="mu" style="font-weight:400">(used when no rows are added below; new rows start with it)</span></h3><select id="prod" style="min-width:240px"></select></div>
-<div class="card"><h3>Color, storage and quantity</h3>
-<div class="mu" style="margin-bottom:8px">Optional. With no rows, the phone above is bought with rotating colors, 256GB, 1 phone each. Add rows to buy several phones in one run, for example 5 iPhone 18 Pro + 4 iPhone Air + 2 iPhone Duo. Total tasks becomes the sum of the rows.</div>
-<table id="mixt"></table><div class="bar" style="margin:8px 0 0"><button id="mix-add">Add option</button><span class="note" id="mixn" style="margin:0"></span></div></div>
-<div class="card"><h3>Card</h3><div class="seg"><label><input type="radio" name="cd" value="per_task" checked>Separate card per task</label><label><input type="radio" name="cd" value="single">Single card</label></div><div class="note" id="cdn" hidden>Every task will use the same card. Nothing cancels the other tasks when one succeeds, so duplicate orders are possible.</div></div>
-<div class="card"><h3>Address</h3><div class="seg"><label><input type="radio" name="ad" value="per_task" checked>Separate address per task</label><label><input type="radio" name="ad" value="single">Single address</label></div></div>
+<div class="card"><h3>Order lines</h3>
+<div class="mu" style="margin-bottom:8px">One line per phone, color and storage. Each order buys up to the per-order limit shown for that phone; every order is its own task with its own card, address and proxy.</div>
+<div style="overflow-x:auto"><table id="lines"></table></div>
+<div class="bar" style="margin:8px 0 0"><button id="ln-add">Add line</button><b id="tot"></b><span class="note" id="lnn" style="margin:0"></span></div></div>
+<div class="card"><h3>Browsers</h3><div class="big"><input id="pb" type="number" min="1" max="100" value="10"><span class="mu">orders per browser</span></div><div class="note" id="pbn"></div>
+<div class="big" style="margin-top:8px"><input id="mw" type="number" min="0" max="200" value="0"><span class="mu">max windows at once (0 = all orders at once)</span></div></div>
+<div class="card"><h3>Card</h3><div class="seg"><label><input type="radio" name="cd" value="per_task" checked>Separate card per order</label><label><input type="radio" name="cd" value="single">Single card</label></div><div class="note" id="cdn" hidden>Every order will use the same card. Nothing cancels the other orders when one succeeds, so duplicate orders are possible.</div></div>
+<div class="card"><h3>Address</h3><div class="seg"><label><input type="radio" name="ad" value="per_task" checked>Separate address per order</label><label><input type="radio" name="ad" value="single">Single address</label></div></div>
 <div class="card"><h3>Proxy</h3><div class="seg"><label><input type="radio" name="px" value="none" checked>No proxy</label><label><input type="radio" name="px" value="single">Single proxy</label><label><input type="radio" name="px" value="rotating">Rotating proxies</label></div><div class="note" id="pxn"></div></div>
 <div class="card"><h3>Runtime</h3><label><input type="checkbox" id="hl"> Headless browsers</label></div>
 </div>
 <div><div class="card pf" id="pf"></div><button class="p" id="go" style="width:100%">Start run</button><button id="halt" style="width:100%;margin-top:6px">Stop all</button><button id="mon" style="width:100%;margin-top:6px">Monitor, then start</button>
 <div class="card" style="margin-top:8px"><label style="font-size:12px;color:var(--mu)">Check every <input id="mi" type="number" min="2" max="60" value="5" style="width:60px"> seconds</label>
-<div class="note" style="margin-top:6px">Watches the phone on Apple's page. When its button changes from View pricing to Buy, all tasks start at once. Uses the proxy option above.</div><div id="mst" class="note"></div></div>
+<div class="note" style="margin-top:6px">Watches the phone on Apple's page. When its button changes from View pricing to Buy, all of that phone's orders start at once. Uses the proxy option above.</div><div id="mst" class="note"></div></div>
 <div id="msg" class="note"></div></div></div></section>
 
 <section class="pg" id="res">
@@ -122,26 +133,32 @@ a{color:var(--ac)}
 </div>
 </section>
 
-<section class="pg" id="run"><div class="bar" id="sum"></div><div class="bar" id="rtry" style="display:none"></div><div class="card"><table id="rt"></table></div></section>
+<section class="pg" id="run">
+<div class="bar" id="sum"></div>
+<div class="bar" id="rtry" style="display:none"></div>
+<div class="bar"><span class="note" id="rmsg" style="margin:0"></span></div>
+<div id="lns"></div>
+<div class="mu" id="lnsEmpty">No run yet. Add order lines on the Setup page and press Start run.</div>
+</section>
 
 <section class="pg" id="logs">
 <div class="bar" id="fl"></div>
 <div class="bar"><select id="lv"><option value="">All levels</option><option>ERROR</option><option>WARN</option><option>SUCCESS</option><option>INFO</option></select><input id="q" placeholder="Search log text"><label><input type="checkbox" id="live" checked> Live</label><span class="sp"></span><span class="lg"><span><i class="o"></i>done</span><span><i class="n"></i>now</span><span><i class="f"></i>failed</span><span><i></i>waiting</span></span><button class="d" data-clear="logs">Clear logs</button></div>
 <div class="row h" id="gh"></div><div id="grid"></div>
-<div class="mu" style="margin:6px 0 0">Click a task to open its log.</div>
+<div class="mu" style="margin:6px 0 0">Click an order to open its log.</div>
 <div class="card" style="margin-top:14px"><h3>System log</h3><pre id="sys"></pre></div></section>
 
-<section class="pg" id="rep"><div class="card"><div class="bar" style="margin-bottom:8px"><h3 style="margin:0">Successful orders <span class="mu" id="ordn"></span></h3><label class="mu" style="font-size:12px">Per page <select id="ordper"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="sp"></span><a href="/api/orders.csv" download><button class="p">Download CSV</button></a></div><div style="overflow-x:auto"><table id="ord"></table></div><div class="bar" id="ordpg" style="margin:8px 0 0"></div></div><div class="card"><h3>Failures</h3><div class="gal" id="fails"></div></div>
+<section class="pg" id="rep"><div class="card"><div class="bar" style="margin-bottom:8px"><h3 style="margin:0">Successful orders <span class="mu" id="ordn"></span></h3><label class="mu" style="font-size:12px">Per page <select id="ordper"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="sp"></span><a href="/api/orders.csv" download><button class="p">Download all CSV</button></a></div><div style="overflow-x:auto"><table id="ord"></table></div><div class="bar" id="ordpg" style="margin:8px 0 0"></div></div><div class="card"><h3>Failures</h3><div class="gal" id="fails"></div></div>
 <div class="card"><h3>Files</h3><div id="files"></div></div>
-<div class="card"><h3>Clear data</h3><div class="bar" style="margin:0"><button class="d" data-clear="logs">Clear logs</button><button class="d" data-clear="pdf">Clear PDFs</button><button class="d" data-clear="screenshots">Clear screenshots</button><button class="d" data-clear="all">Clear everything</button><span class="mu" id="cm"></span></div></div></section>
+<div class="card"><h3>Clear data</h3><div class="bar" style="margin:0"><button class="d" data-clear="logs">Clear logs</button><button class="d" data-clear="pdf">Clear PDFs</button><button class="d" data-clear="csv">Clear order CSVs</button><button class="d" data-clear="screenshots">Clear screenshots</button><button class="d" data-clear="all">Clear everything</button><span class="mu" id="cm"></span></div></div></section>
 </main>
 <script>
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const j=(u,o)=>fetch(u,o).then(r=>r.json());
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const val=n=>$(`input[name=${n}]:checked`).value;
-let R={cards:[],proxies:0,addresses:[]},T=[],STEPS=[],filter='all',open=null,buf=[],es=null,optErr='';
-let OPTS={},MIX=[];
+let R={cards:[],proxies:0,addresses:[]},T=[],L=[],RUN='',STEPS=[],filter='all',open=null,buf=[],es=null,optErr='';
+let OPTS={},LINES=[],OPEN=new Set();
 let CARDS=[],ADDRS=[],ce=null,ae=null;
 
 $$('#nav a').forEach(a=>a.onclick=()=>{$$('#nav a').forEach(x=>x.classList.toggle('on',x==a));$$('.pg').forEach(p=>p.classList.toggle('on',p.id==a.dataset.p))});
@@ -150,55 +167,75 @@ function lc(l){return /\[(ERROR|CRITICAL)\]/.test(l)?'l-er':/\[WARN/.test(l)?'l-
 function lines(arr){const lv=$('#lv').value,q=$('#q').value.toLowerCase();
  return arr.filter(l=>(!lv||l.includes('['+lv))&&(!q||l.toLowerCase().includes(q))).map(l=>`<div class="${lc(l)}">${esc(l)}</div>`).join('')}
 
-function mixTotal(){return MIX.reduce((a,r)=>a+(+r.tasks||0),0)}
-function renderMix(){
- const prods=Object.values(OPTS);
- $('#mixt').innerHTML=MIX.length?'<tr><th>Phone</th><th>Color</th><th>Storage</th><th>Tasks</th><th>Phones per task</th><th></th></tr>'+MIX.map((r,i)=>{const o=OPTS[r.product]||{colors:[],storages:[]};
-  return `<tr><td><select data-i="${i}" data-f="product">${prods.map(p=>`<option value="${esc(p.key)}" ${p.key==r.product?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td><td><select data-i="${i}" data-f="color">${o.colors.map(c=>`<option ${c==r.color?'selected':''}>${esc(c)}</option>`).join('')}</select></td><td><select data-i="${i}" data-f="storage">${o.storages.map(c=>`<option ${c==r.storage?'selected':''}>${esc(c)}</option>`).join('')}</select></td><td><input type="number" min="1" max="200" value="${r.tasks}" data-i="${i}" data-f="tasks" style="width:70px"></td><td><input type="number" min="1" max="10" value="${r.quantity}" data-i="${i}" data-f="quantity" style="width:70px"></td><td><button class="d" data-del="${i}">Remove</button></td></tr>`}).join(''):'';
- $$('#mixt [data-f]').forEach(e=>e.oninput=()=>{const r=MIX[+e.dataset.i],f=e.dataset.f;
-  if(f=='product'){const o=OPTS[e.value];r.product=e.value;r.color=o.colors[0];r.storage=o.storages[0];renderMix();return}
-  r[f]=f=='color'||f=='storage'?e.value:Math.max(1,+e.value||1);syncMix()});
- $$('#mixt [data-del]').forEach(b=>b.onclick=()=>{MIX.splice(+b.dataset.del,1);renderMix();syncMix()});
- syncMix()}
-function syncMix(){const on=MIX.length>0;$('#n').disabled=$('#nr').disabled=on;
- if(on){const t=Math.min(mixTotal(),100);$('#n').value=$('#nr').value=t;$('#mixn').textContent=`${mixTotal()} tasks in total, ${MIX.reduce((a,r)=>a+r.tasks*r.quantity,0)} phones.`}else $('#mixn').textContent='';
+/* ---------- setup: order lines ---------- */
+const lim=(p,c,s)=>((OPTS[p]||{}).limits||{})[c+':'+s]||2;
+function splitLine(w,p){const f=Math.floor(w/p),r=w%p;return{f,r,n:f+(r?1:0)}}
+function lineText(l){const{f,r,n}=splitLine(l.wanted,l.per);if(!n)return'';const a=[];if(f)a.push(`${f} x ${l.per}`);if(r)a.push(`1 x ${r}`);return`${n} order${n==1?'':'s'} (${a.join(', ')})`}
+function totals(){let o=0,ph=0;LINES.forEach(l=>{o+=splitLine(l.wanted,l.per).n;ph+=l.wanted});return{o,ph}}
+function dupKeys(){const seen=new Set(),d=new Set();LINES.forEach((l,i)=>{const k=[l.product,l.color,l.storage].join('|');seen.has(k)?d.add(i):seen.add(k)});return d}
+function renderLines(){
+ const prods=Object.values(OPTS),dup=dupKeys();
+ $('#lines').innerHTML=LINES.length?'<tr><th>Phone</th><th>Color</th><th>Storage</th><th>Phones wanted</th><th>Per order</th><th>Result</th><th></th></tr>'+LINES.map((l,i)=>{const o=OPTS[l.product]||{colors:[],storages:[]},m=lim(l.product,l.color,l.storage);
+  return `<tr><td><select data-i="${i}" data-f="product">${prods.map(p=>`<option value="${esc(p.key)}" ${p.key==l.product?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td>`+
+  `<td><select data-i="${i}" data-f="color">${o.colors.map(c=>`<option ${c==l.color?'selected':''}>${esc(c)}</option>`).join('')}</select></td>`+
+  `<td><select data-i="${i}" data-f="storage">${o.storages.map(c=>`<option ${c==l.storage?'selected':''}>${esc(c)}</option>`).join('')}</select></td>`+
+  `<td><input type="number" min="1" max="500" value="${l.wanted}" data-i="${i}" data-f="wanted"></td>`+
+  `<td><select data-i="${i}" data-f="per">${Array.from({length:m},(_,k)=>`<option ${k+1==l.per?'selected':''}>${k+1}</option>`).join('')}</select></td>`+
+  `<td class="res ${dup.has(i)?'bad':''}" id="res-${i}">${dup.has(i)?'Same phone as another line':esc(lineText(l))}</td>`+
+  `<td><button class="d" data-del="${i}">Remove</button></td></tr>`}).join(''):'<tr><td class="mu">No lines yet. Press Add line.</td></tr>';
  preflight()}
-$('#mix-add').onclick=()=>{const o=OPTS[$('#prod').value];if(!o)return;MIX.push({product:$('#prod').value,color:o.colors[0],storage:o.storages[0],tasks:1,quantity:1});renderMix()};
-$('#n').oninput=()=>{$('#nr').value=$('#n').value;preflight()};
-$('#nr').oninput=()=>{$('#n').value=$('#nr').value;preflight()};
-function preflight(){const n=MIX.length?mixTotal():(+$('#n').value||0),cd=val('cd'),ad=val('ad'),px=val('px'),pb=Math.max(1,+$('#pb').value||1);
+function updateResults(){const dup=dupKeys();LINES.forEach((l,i)=>{const e=$('#res-'+i);if(e){e.textContent=dup.has(i)?'Same phone as another line':lineText(l);e.classList.toggle('bad',dup.has(i))}});preflight()}
+$('#lines').addEventListener('change',e=>{const el=e.target,i=+el.dataset.i,f=el.dataset.f;if(f==null||f=='wanted')return;const l=LINES[i];
+ if(f=='product'){const o=OPTS[el.value];l.product=el.value;l.color=o.colors[0];l.storage=o.storages[0]}
+ else if(f=='per')l.per=+el.value;else l[f]=el.value;
+ l.per=Math.min(l.per,lim(l.product,l.color,l.storage));renderLines()});
+$('#lines').addEventListener('input',e=>{const el=e.target;if(el.dataset.f!='wanted')return;LINES[+el.dataset.i].wanted=Math.max(1,Math.min(500,parseInt(el.value)||1));updateResults()});
+$('#lines').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(!b)return;LINES.splice(+b.dataset.del,1);renderLines()});
+$('#ln-add').onclick=()=>{const used=new Set(LINES.map(l=>[l.product,l.color,l.storage].join('|')));
+ for(const p of Object.values(OPTS))for(const c of p.colors)for(const s of p.storages){
+  if(used.has([p.key,c,s].join('|')))continue;
+  LINES.push({product:p.key,color:c,storage:s,wanted:1,per:Math.min(2,lim(p.key,c,s))});renderLines();return}
+ $('#lnn').textContent='Every phone, color and storage is already in a line.'};
+
+function preflight(){const{o:n,ph}=totals(),cd=val('cd'),ad=val('ad'),px=val('px'),pb=Math.max(1,+$('#pb').value||1);
  $('#cdn').hidden=cd!='single';
+ $('#tot').textContent=LINES.length?`Total: ${ph} phone${ph==1?'':'s'} in ${n} order${n==1?'':'s'}`:'';
  const br=n?Math.ceil(n/pb):0,P=+R.proxies||0;
- $('#pbn').textContent=n?`${n} requests at ${pb} per browser = ${br} browser${br==1?'':'s'}.`:'';
- $('#pxn').textContent=px=='none'?`${P} prox${P==1?'y':'ies'} loaded. Not used for this run.`:px=='single'?`${P} proxies loaded. The first one is used for every task.`:`${P} proxies loaded. Tasks take them in turn, starting again from the first when they run out.`;
- const rot=(have,single)=>single||have>=n?'':have>0?' (rotated)':'';
- const rows=[['Cards',1,R.cards.length,rot(R.cards.length,cd=='single')],['Addresses',1,R.addresses.length,rot(R.addresses.length,ad=='single')]];
- if(px!='none')rows.push(['Proxies',1,P,rot(P,px=='single')]);
- let bad=n<1||!$('#prod').value;
- $('#pf').innerHTML='<h3>Preflight</h3>'+rows.map(([k,need,have,note])=>{const ok=have>=need;if(!ok)bad=true;
-  return `<div><span>${k}: need ${need}, have ${have}${note}</span><span class="b ${ok?'ok':'er'}">${ok?'OK':'none loaded'}</span></div>`}).join('')+`<div><span>Browsers to open</span><span class="b">${br}</span></div>`;
+ $('#pbn').textContent=n?`${n} orders at ${pb} per browser = ${br} browser${br==1?'':'s'}.`:'';
+ $('#pxn').textContent=px=='none'?`${P} prox${P==1?'y':'ies'} loaded. Not used for this run.`:px=='single'?`${P} proxies loaded. The first one is used for every order.`:`${P} proxies loaded. Orders take the least-used one in turn.`;
+ const rows=[['Cards',cd=='single'?1:n,R.cards.length],['Addresses',ad=='single'?1:n,R.addresses.length]];
+ if(px!='none')rows.push(['Proxies',px=='single'?1:n,P]);
+ let bad=n<1||dupKeys().size>0;
+ $('#pf').innerHTML='<h3>Preflight</h3>'+rows.map(([k,need,have])=>{if(have<1)bad=true;
+  const cls=have<1?'er':have<need?'wr':'ok',txt=have<1?'none loaded':have<need?'reused':'OK';
+  return `<div><span>${k}: need ${need}, have ${have}</span><span class="b ${cls}">${txt}</span></div>`}).join('')+`<div><span>Browsers to open</span><span class="b">${br}</span></div>`;
  $('#go').disabled=$('#mon').disabled=bad||$('#st').dataset.run=='1';
  if(optErr)$('#msg').textContent=optErr}
 $('#pb').oninput=preflight;
 $$('input[name=cd],input[name=ad],input[name=px]').forEach(e=>e.addEventListener('input',preflight));
 
-function runBody(extra){return Object.assign({product:MIX.length?MIX[0].product:$('#prod').value,task_count:MIX.length?mixTotal():+$('#n').value,proxy_mode:val('px'),per_browser:+$('#pb').value||10,card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked,mix:MIX.length?MIX:null},extra||{})}
+function runBody(extra){return Object.assign({lines:LINES.map(l=>({product:l.product,color:l.color,storage:l.storage,wanted:l.wanted,per_order:l.per})),
+ proxy_mode:val('px'),per_browser:+$('#pb').value||10,max_windows:+$('#mw').value||0,card_mode:val('cd'),address_mode:val('ad'),headless:$('#hl').checked},extra||{})}
 async function launch(body,label){const r=await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
- $('#msg').textContent=r.ok?`${label} ${d.name} x ${d.tasks} tasks.`:'Could not start: '+(d.detail||r.status)}
+ $('#msg').textContent=r.ok?`${label} ${d.orders} orders (${d.phones} phones).`:'Could not start: '+(d.detail||r.status);if(r.ok)setTimeout(poll,800)}
 $('#go').onclick=()=>launch(runBody(),'Started');
 $('#mon').onclick=()=>launch(runBody({monitor:true,monitor_interval:+$('#mi').value||5}),'Monitoring');
 async function pollMonitor(){try{const m=await j('/api/monitor'),b=$('#mst');
  if(m.state=='monitoring'){const ps=Object.values(m.products||{});b.innerHTML=`<b>Monitoring</b> | checks: ${m.checks}${m.last_check?' | last '+new Date(m.last_check*1000).toLocaleTimeString():''}<br>`+ps.map(p=>`${esc(p.name)}: ${p.available?'<b style="color:var(--ok)">Buy - started</b>':esc((p.actions||[]).join(' | ')||'waiting')}`).join('<br>')+`<br>${esc(m.message||'')}`}
- else if(m.state=='launched')b.innerHTML=`<b style="color:var(--ok)">All products are live. Tasks started.</b>`;
+ else if(m.state=='launched')b.innerHTML=`<b style="color:var(--ok)">All products are live. Orders started.</b>`;
  else b.textContent=''}catch(e){}}
+$('#halt').onclick=async()=>{if(confirm('Stop all orders?')){await j('/api/stop',{method:'POST'});$('#msg').textContent='Stop signal sent.'}};
+
+/* ---------- reports: ledger ---------- */
 let ORD=[],ordPage=0;
 async function loadOrders(){try{ORD=(await j('/api/orders')).orders.slice().reverse();renderOrders()}catch(e){}}
 function renderOrders(){const per=+$('#ordper').value||10,pages=Math.max(1,Math.ceil(ORD.length/per));ordPage=Math.min(ordPage,pages-1);
  const rows=ORD.slice(ordPage*per,ordPage*per+per);$('#ordn').textContent=`(${ORD.length})`;
- $('#ord').innerHTML='<tr><th>ID</th><th>Order no.</th><th>Tracking</th><th>Delivery</th><th>Phone</th><th>Color</th><th>Storage</th><th>Qty</th><th>Found in bag</th><th>Removed</th><th>In bag</th><th>Card name</th><th>Card</th><th>Customer</th><th>Time</th></tr>'+(rows.map(r=>`<tr><td><b>${esc(r.unique_id)}</b></td><td>${esc(r.order_number)}</td><td>${esc(r.tracking_number||'-')}</td><td>${esc(r.delivery_estimate||'-')}</td><td>${esc(r.product)}</td><td>${esc(r.color)}</td><td>${esc(r.storage)}</td><td>${esc(r.quantity)}</td><td>${esc(r.bag_found||'-')}</td><td>${esc(r.bag_removed||'0')}</td><td>${esc(r.items_in_bag||'-')}</td><td>${esc(r.card_name||'-')}</td><td>•••• ${esc(r.card_last4)} ${esc(r.card_expiry||'')}</td><td>${esc(r.customer)}</td><td>${esc(r.completed_at)}</td></tr>`).join('')||'<tr><td colspan=15 class="mu">No successful orders yet.</td></tr>');
+ const csvOf=id=>{const t=T.find(x=>x.unique_id==id);return t&&t.csvs[0]?`<a href="/files/csv/${esc(t.csvs[0])}" download>CSV</a>`:''};
+ const pdfOf=id=>{const t=T.find(x=>x.unique_id==id);return t&&t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">PDF</a>`:''};
+ $('#ord').innerHTML='<tr><th>ID</th><th>Order no.</th><th>Phone</th><th>Color</th><th>Storage</th><th>Qty</th><th>Found in bag</th><th>Removed</th><th>Delivery</th><th>Card name</th><th>Card</th><th>Customer</th><th>Time</th><th>Files</th></tr>'+(rows.map(r=>`<tr><td><b>${esc(r.unique_id)}</b></td><td>${esc(r.order_number)}</td><td>${esc(r.product)}</td><td>${esc(r.color)}</td><td>${esc(r.storage)}</td><td><b>${esc(r.quantity)}</b></td><td>${esc(r.bag_found||'-')}</td><td>${esc(r.bag_removed||'0')}</td><td>${esc(r.delivery_estimate||'-')}</td><td>${esc(r.card_name||'-')}</td><td>•••• ${esc(r.card_last4)} ${esc(r.card_expiry||'')}</td><td>${esc(r.customer)}</td><td>${esc(r.completed_at)}</td><td>${pdfOf(r.unique_id)} ${csvOf(r.unique_id)}</td></tr>`).join('')||'<tr><td colspan=14 class="mu">No successful orders yet.</td></tr>');
  $('#ordpg').innerHTML=pages>1?`<button id="op-prev" ${ordPage==0?'disabled':''}>Prev</button><span class="mu">Page ${ordPage+1} of ${pages}</span><button id="op-next" ${ordPage>=pages-1?'disabled':''}>Next</button>`:'';
  if($('#op-prev')){$('#op-prev').onclick=()=>{ordPage--;renderOrders()};$('#op-next').onclick=()=>{ordPage++;renderOrders()}}}
-$('#halt').onclick=async()=>{if(confirm('Stop all tasks?')){await j('/api/stop',{method:'POST'});$('#msg').textContent='Stop signal sent.'}};
 
 /* ---------- resources: proxies, editable cards and addresses ---------- */
 async function api(url,method,body){
@@ -271,45 +308,82 @@ $$('.imp button').forEach(b=>b.onclick=()=>{const k=b.dataset.k,f=document.creat
   $('#up-'+k).style.color=r.ok?'var(--ok)':'var(--er)';await loadRes()};f.click()});
 
 $$('[data-clear]').forEach(b=>b.onclick=async()=>{const w=b.dataset.clear;
- if(!confirm(w=='all'?'Delete all logs, PDFs and screenshots?':`Delete all ${w}?`))return;
+ if(!confirm(w=='all'?'Delete all logs, PDFs, order CSVs and screenshots?':`Delete all ${w}?`))return;
  const r=await fetch('/api/clear/'+w,{method:'POST'}),d=await r.json();
  $('#cm').textContent=r.ok?`Removed ${d.removed} files.`:d.detail;open=null;buf=[];
  if(r.ok&&(w=='logs'||w=='all'))$('#sys').innerHTML='';await poll()});
 
-function badge(s){const c={success:'ok',failed:'er',running:'ac',waiting:''}[s];return `<span class="b ${c}">${s}</span>`}
+/* ---------- run page: one card per line ---------- */
+const KIND={failed:['er','failed'],declined:['er','declined'],unverified:['wr','unverified']};
+function badge(t){if(t.status=='failed'){const[c,l]=KIND[t.kind]||KIND.failed;return `<span class="b ${c}">${l}</span>`}
+ const c={success:'ok',running:'ac',waiting:''}[t.status];return `<span class="b ${c}">${t.status=='success'?'done':t.status}</span>`}
 function now(t){const i=t.cells.findIndex(c=>c=='cur'||c=='bad');
  if(t.status=='success')return['ok','Completed'];
  if(t.status=='waiting')return['','Waiting to start'];
  if(t.status=='failed')return['bad',i>=0?'Failed: '+STEPS[i]:'Failed'];
- return['cur',i>=0?STEPS[i]:'Starting'] }
+ return['cur',i>=0?STEPS[i]:'Starting']}
+const btn=(act,ids,label,extra)=>`<button data-act="${act}" data-ids="${ids.join(',')}" ${extra||''}>${label}</button>`;
 
-const SEL=new Set();
-function renderRetry(fl,idle){const b=$('#rtry');
- if(!fl.length||!idle){b.style.display='none';b.innerHTML='';return}
- b.style.display='flex';
- b.innerHTML=`<b style="color:var(--er)">${fl.length} task${fl.length>1?'s':''} failed.</b> Retry them to complete the orders: `+
-  `<button class="p" id="rt-all">Retry all failed (${fl.length})</button><button id="rt-sel" ${SEL.size?'':'disabled'}>Retry selected (${SEL.size})</button><button id="rt-pick">${SEL.size==fl.length?'Clear selection':'Select all failed'}</button><span class="note" id="rt-msg"></span>`;
- const go=async ids=>{const r=await fetch('/api/retry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tasks:ids})});const d=await r.json();
-  $('#rt-msg').textContent=r.ok?`Retrying ${d.retrying.length} task(s)...`:'Could not retry: '+(d.detail||r.status);if(r.ok){SEL.clear();setTimeout(poll,800)}};
- $('#rt-all').onclick=()=>go(fl);$('#rt-sel').onclick=()=>go([...SEL]);
- $('#rt-pick').onclick=()=>{SEL.size==fl.length?SEL.clear():fl.forEach(i=>SEL.add(i));renderRetry(fl,idle);$$('#rt input[data-sel]').forEach(x=>x.checked=SEL.has(x.dataset.sel))}}
+function orderRow(t,idle){
+ const files=[t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">PDF</a>`:'',t.csvs[0]?`<a href="/files/csv/${esc(t.csvs[0])}" download>CSV</a>`:'',
+  t.shots[0]&&t.status=='failed'?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Screenshot</a>`:'',
+  `<a href="/api/tasks/${t.id}/logs?lines=5000" target="_blank">log</a>`].filter(Boolean).join(' ');
+ let act='';
+ if(!t.superseded&&t.status=='failed'&&idle){
+  if(t.kind=='unverified')act=btn('retry-force',[t.id],'Retry anyway');
+  else if(t.kind=='declined')act=btn('retry',[t.id],'Retry')+btn('retry-new',[t.id],'Retry (new card)');
+  else act=btn('retry',[t.id],'Retry')}
+ const what=t.status=='success'?esc(t.order||''):t.status=='failed'?`<span style="color:var(--${t.kind=='unverified'?'wr':'er'})">${esc(t.reason||t.last)}</span>`:esc(now(t)[1]);
+ return `<tr class="${t.superseded?'old':''}"><td>${esc(t.unique_id.split('-').slice(-2).join('-'))}</td><td>${t.qty}</td><td>${t.superseded?'<span class="b">replaced</span>':badge(t)}</td><td>${what}</td><td>${files}</td><td>${act}</td></tr>`}
+
+function lineCard(l,idle){
+ const os=T.filter(t=>t.line==l.idx),live=os.filter(t=>!t.superseded),old=os.filter(t=>t.superseded);
+ const c={success:0,running:0,waiting:0,failed:0,unv:0};live.forEach(t=>{if(t.kind=='unverified')c.unv++;else c[t.status]++});
+ const fids=live.filter(t=>t.status=='failed'&&t.kind!='unverified').map(t=>t.id);
+ const pct=Math.min(100,Math.round(l.done_phones/l.wanted*100)),isOpen=OPEN.has(l.idx);
+ const csvLink=`/api/orders.csv?run=${encodeURIComponent(RUN+'-L'+String(l.idx).padStart(2,'0')+'-')}`;
+ return `<div class="card"><div class="lh"><span class="t">${esc(l.name)} · ${esc(l.color)} · ${esc(l.storage)}</span>`+
+  `<span>${l.done_phones} of ${l.wanted} phones</span><span class="pbar"><i style="width:${pct}%"></i></span>`+
+  `<span class="sp"></span><a href="${csvLink}" download>CSV</a><button data-act="toggle" data-line="${l.idx}">${isOpen?'Hide':'Show'} orders</button></div>`+
+  `<div class="lsub"><span class="b ok">${c.success} done</span><span class="b ac">${c.running+c.waiting} running</span><span class="b er">${c.failed} failed</span>${c.unv?`<span class="b wr">${c.unv} unverified</span>`:''}`+
+  (fids.length&&idle?btn('retry',fids,`Retry failed (${fids.length})`):'')+
+  (l.shortfall>0&&idle&&!c.running&&!c.waiting?`<button data-act="shortfall" data-line="${l.idx}">Fill shortfall (${l.shortfall} phones)</button>`:'')+`</div>`+
+  (isOpen?`<div class="ltab"><table><tr><th>Order</th><th>Qty</th><th>Status</th><th>Order no. / reason</th><th>Files</th><th></th></tr>${live.map(t=>orderRow(t,idle)).join('')}${old.map(t=>orderRow(t,idle)).join('')}</table></div>`:'')+`</div>`}
+
+function renderRun(){
+ const idle=$('#st').dataset.run!='1',live=T.filter(t=>!t.superseded);
+ const fids=live.filter(t=>t.status=='failed'&&t.kind!='unverified').map(t=>t.id),unv=live.filter(t=>t.kind=='unverified').length,sf=L.reduce((a,l)=>a+l.shortfall,0);
+ $('#sum').innerHTML=RUN?`<span class="b">Run ${esc(RUN)}</span><span class="b">${L.length} line${L.length==1?'':'s'}</span><span class="b">${live.length} orders</span><span class="b">${L.reduce((a,l)=>a+l.wanted,0)} phones wanted</span>`:'';
+ const rb=$('#rtry');
+ if(!idle||(!fids.length&&!sf&&!unv)){rb.style.display='none';rb.innerHTML=''}
+ else{rb.style.display='flex';rb.innerHTML=(fids.length?`<b style="color:var(--er)">${fids.length} order${fids.length>1?'s':''} failed.</b> `+btn('retry',fids,`Retry all failed (${fids.length})`):'')+
+  (sf>0?`<button class="p" data-act="shortfall">Fill all shortfall (${sf} phones)</button>`:'')+(unv?`<span class="note" style="margin:0">${unv} unverified: Place Order was clicked and the result is unknown. Check them before retrying.</span>`:'')}
+ $('#lnsEmpty').style.display=L.length?'none':'block';
+ $('#lns').innerHTML=L.map(l=>lineCard(l,idle)).join('')}
+async function doRetry(ids,opts){const r=await fetch('/api/retry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({tasks:ids},opts))});const d=await r.json();
+ $('#rmsg').textContent=r.ok?`Retrying ${d.retrying.length} order(s)...`:'Could not retry: '+(d.detail||r.status);setTimeout(poll,800)}
+async function doShortfall(lines){const r=await fetch('/api/shortfall',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lines})});const d=await r.json();
+ $('#rmsg').textContent=r.ok?`Started ${d.started.length} new order(s).`:'Could not fill the shortfall: '+(d.detail||r.status);setTimeout(poll,800)}
+$('#run').onclick=e=>{const b=e.target.closest('[data-act]');if(!b||b.disabled)return;const a=b.dataset.act,ids=(b.dataset.ids||'').split(',').filter(Boolean);
+ if(a=='toggle'){const k=+b.dataset.line;OPEN.has(k)?OPEN.delete(k):OPEN.add(k);renderRun()}
+ else if(a=='retry')doRetry(ids,{});
+ else if(a=='retry-new')doRetry(ids,{fresh_card:true});
+ else if(a=='retry-force'){if(confirm('Place Order was clicked and the result is unknown, so this order may already exist. Check Apple first. Retry anyway?'))doRetry(ids,{force:true})}
+ else if(a=='shortfall'){const k=b.dataset.line?[+b.dataset.line]:null;
+  if(confirm('Start new orders for the missing phones? Failed orders of those lines are replaced and use unused cards first.'))doShortfall(k)}};
+
+/* ---------- logs page and reports ---------- */
 function renderTasks(){
- const c={success:0,running:0,failed:0,waiting:0};T.forEach(t=>c[t.status]++);
+ const live=T.filter(t=>!t.superseded),c={success:0,running:0,failed:0,waiting:0};live.forEach(t=>c[t.status]++);
  $('#cnt').innerHTML=`<span class="b ok">Success ${c.success}</span> <span class="b ac">Running ${c.running}</span> <span class="b er">Failed ${c.failed}</span> <span class="b">Waiting ${c.waiting}</span>`;
- $('#sum').innerHTML=`<span class="b">${T.length} tasks</span>`;
- const fl=T.filter(t=>t.status=='failed').map(t=>t.id);SEL.forEach(i=>{if(!fl.includes(i))SEL.delete(i)});
- const idle=$('#st').dataset.run!='1';
- $('#rt').innerHTML='<tr><th></th><th>Task</th><th>Status</th><th>Now</th><th>Evidence</th></tr>'+T.map(t=>`<tr><td>${t.status=='failed'&&idle?`<input type="checkbox" data-sel="${t.id}" ${SEL.has(t.id)?'checked':''}>`:''}</td><td>${t.id}</td><td>${badge(t.status)}</td><td>${esc(now(t)[1])}</td><td>${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">PDF</a> `:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Screenshot</a>`:''}</td></tr>`).join('');
- $$('#rt input[data-sel]').forEach(b=>b.onchange=()=>{b.checked?SEL.add(b.dataset.sel):SEL.delete(b.dataset.sel);renderRetry(fl,idle)});
- renderRetry(fl,idle);
- $('#fl').innerHTML=[['all','All '+T.length],['success','Success '+c.success],['running','Running '+c.running],['failed','Failed '+c.failed],['waiting','Waiting '+c.waiting]].map(([k,l])=>`<button data-f="${k}" ${filter==k?'class="p"':''}>${l}</button>`).join('');
+ $('#fl').innerHTML=[['all','All '+live.length],['success','Success '+c.success],['running','Running '+c.running],['failed','Failed '+c.failed],['waiting','Waiting '+c.waiting]].map(([k,l])=>`<button data-f="${k}" ${filter==k?'class="p"':''}>${l}</button>`).join('');
  $$('#fl button').forEach(b=>b.onclick=()=>{filter=b.dataset.f;open=null;renderGrid()});
- renderGrid();renderReports()}
+ renderRun();renderGrid();renderReports()}
 
 function renderGrid(){
  const tpl=`64px 190px repeat(${STEPS.length||1},minmax(0,1fr))`;$('#gh').style.gridTemplateColumns=tpl;
- $('#gh').innerHTML='<span>Task</span><span>Now</span>'+STEPS.map((s,i)=>`<span title="${esc(s)}">${i+1}. ${esc(s)}</span>`).join('');
- $('#grid').innerHTML=T.filter(t=>filter=='all'||t.status==filter).map(t=>{const [k,l]=now(t);return `<div class="row" style="grid-template-columns:${tpl}" data-id="${t.id}"><b>${t.id.replace('task_','T')}</b><span class="now ${k}" title="${esc(l)}">${esc(l)}</span>${t.cells.map((c,i)=>`<span class="c ${c}" title="${esc(STEPS[i])}"><i></i></span>`).join('')}</div>`+
+ $('#gh').innerHTML='<span>Order</span><span>Now</span>'+STEPS.map((s,i)=>`<span title="${esc(s)}">${i+1}. ${esc(s)}</span>`).join('');
+ $('#grid').innerHTML=T.filter(t=>!t.superseded&&(filter=='all'||t.status==filter)).map(t=>{const [k,l]=now(t);return `<div class="row" style="grid-template-columns:${tpl}" data-id="${t.id}"><b>${t.id.replace('task_','T')}</b><span class="now ${k}" title="${esc(l)}">${esc(l)}</span>${t.cells.map((c,i)=>`<span class="c ${c}" title="${esc(STEPS[i])}"><i></i></span>`).join('')}</div>`+
   (open==t.id?`<div class="card" style="margin:4px 0"><pre id="lg"></pre><div class="bar" style="margin:8px 0 0">${t.pdfs[0]?`<a href="/files/pdf/${esc(t.pdfs[0])}" target="_blank">Open PDF</a>`:''}${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank">Open screenshot</a>`:''}<a href="/api/tasks/${t.id}/logs?lines=5000" target="_blank">Raw log</a></div></div>`:'')}).join('');
  $$('.row[data-id]').forEach(r=>{r.onclick=r.oncontextmenu=async e=>{e.preventDefault();const id=r.dataset.id;open=open==id?null:id;buf=[];renderGrid();if(open){buf=(await j(`/api/tasks/${id}/logs`)).lines;paint()}}});
  if(open)paint()}
@@ -318,12 +392,12 @@ $('#ordper').onchange=()=>{ordPage=0;renderOrders()};
 $('#lv').oninput=$('#q').oninput=paint;
 
 function renderReports(){
- $('#fails').innerHTML=T.filter(t=>t.status=='failed').map(t=>`<div class="card" style="margin:0">${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank"><img src="/files/screenshots/${esc(t.shots[0])}"></a>`:'<img alt="">'}<b>${t.id}</b><div style="color:var(--er);font-size:12px">${esc(t.reason||t.last)}</div></div>`).join('')||'<span class="mu">No failures.</span>'}
+ $('#fails').innerHTML=T.filter(t=>t.status=='failed'&&!t.superseded).map(t=>`<div class="card" style="margin:0">${t.shots[0]?`<a href="/files/screenshots/${esc(t.shots[0])}" target="_blank"><img src="/files/screenshots/${esc(t.shots[0])}"></a>`:'<img alt="">'}<b>${t.id}</b> ${badge(t)}<div style="color:var(--er);font-size:12px">${esc(t.reason||t.last)}</div></div>`).join('')||'<span class="mu">No failures.</span>'}
 
 async function loadFiles(){const f=await j('/api/files');
- $('#files').innerHTML=[['pdf','PDF'],['screenshots','Screenshots']].map(([k,l])=>`<div style="margin-bottom:8px"><b>${l}</b> (${f[k].length})<div>${f[k].map(n=>`<a href="/files/${k}/${esc(n)}" target="_blank">${esc(n)}</a>`).join(' &nbsp; ')}</div></div>`).join('')}
+ $('#files').innerHTML=[['pdf','PDF'],['csv','Order CSV'],['screenshots','Screenshots']].map(([k,l])=>`<div style="margin-bottom:8px"><b>${l}</b> (${f[k].length})<div>${f[k].map(n=>`<a href="/files/${k}/${esc(n)}" target="_blank">${esc(n)}</a>`).join(' &nbsp; ')}</div></div>`).join('')}
 
-async function poll(){try{const d=await j('/api/tasks');T=d.tasks;STEPS=d.steps;
+async function poll(){try{const d=await j('/api/tasks');T=d.tasks;L=d.lines;RUN=d.run_id;STEPS=d.steps;
  const s=$('#st');s.dataset.run=d.running?'1':'0';s.className='b '+(d.running?'ac':'');s.textContent=d.running?'run active':'idle';
  renderTasks();preflight();loadFiles();loadOrders();pollMonitor()}catch(e){}}
 
@@ -332,7 +406,8 @@ function live(){if(es)es.close();es=new EventSource('/api/stream');
   if(m.task==open){buf.push(m.line);if(buf.length>1500)buf.shift();paint()}
   if(!m.task.startsWith('task_')){const s=$('#sys');s.insertAdjacentHTML('beforeend',`<div class="${lc(m.line)}">${esc(m.line)}</div>`);s.scrollTop=s.scrollHeight}}}
 
-(async()=>{const o=await j('/api/options');optErr=o.error||'';o.products.forEach(p=>OPTS[p.key]=p);$('#prod').innerHTML=o.products.map(p=>`<option value="${esc(p.key)}">${esc(p.name)}</option>`).join('');
+(async()=>{const o=await j('/api/options');optErr=o.error||'';o.products.forEach(p=>OPTS[p.key]=p);
  const s=await j('/api/system');$('#sys').innerHTML=s.lines.map(l=>`<div class="${lc(l)}">${esc(l)}</div>`).join('');
+ renderLines();$('#ln-add').click();
  await loadRes();await poll();live();setInterval(poll,2500);setInterval(loadRes,15000)})();
 </script></body></html>

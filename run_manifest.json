@@ -1,0 +1,36 @@
+{
+ "run_id": "2610091628-68B3",
+ "created": 1791545288.915661,
+ "lines": [
+  {
+   "idx": 1,
+   "product": "iphone18promax",
+   "color": "burgundy",
+   "storage": "256gb",
+   "wanted": 3,
+   "per_order": 2
+  }
+ ],
+ "orders": [
+  {
+   "task_id": "task_001",
+   "unique_id": "2610091628-68B3-L01-001",
+   "line": 1,
+   "qty": 2,
+   "state": "active",
+   "card": 0,
+   "address": 0,
+   "proxy": null
+  },
+  {
+   "task_id": "task_002",
+   "unique_id": "2610091628-68B3-L01-002",
+   "line": 1,
+   "qty": 1,
+   "state": "active",
+   "card": 1,
+   "address": 1,
+   "proxy": null
+  }
+ ]
+}
