@@ -265,7 +265,8 @@ class iPhoneAutomation:
                     f"{PRODUCT_REGISTRY.get(self.config.target_product.lower(), {}).get('name', 'iPhone')}"
                     f" - {self.config.phone_config.storage.value}"
                 ),
-                "delivery_schedule": "Standard Shipping / Express",
+                "delivery_schedule": self.order_result.get("delivery_estimate") or "Not shown on confirmation page",
+                "delivery_estimate": self.order_result.get("delivery_estimate", ""),
                 "contact_name": (
                     f"{self.config.shipping_address.firstName} "
                     f"{self.config.shipping_address.lastName}"
@@ -537,180 +538,206 @@ class iPhoneAutomation:
     # ------------------------------------------------------------------
     # Step 4: Trade-in
     # ------------------------------------------------------------------
+    # CSS candidates for the "no" choices; the configured value is tried first.
+    TRADEIN_NO_CSS = [
+        'input[data-autom="choose-noTradeIn"]', 'input#noTradeIn',
+        'input[id*="noTradeIn" i]', 'input[value*="noTradeIn" i]',
+    ]
+    APPLECARE_NO_CSS = [
+        'input[data-autom="noapplecare"]', 'input#noapplecare',
+        'input[id*="noapplecare" i]', 'input[value*="noapplecare" i]',
+    ]
+    # Visible label text, English and Chinese, used only if the input cannot be found
+    TRADEIN_NO_TEXT = (
+        r"no trade[- ]?in|不.{0,6}(舊換新|旧换新|折抵|換購|换购)|"
+        r"(沒有|没有|無|无).{0,6}(舊換新|旧换新|折抵|換購|换购)"
+    )
+    APPLECARE_NO_TEXT = (
+        r"no applecare|不.{0,8}applecare|(沒有|没有|無|无).{0,8}applecare"
+    )
+
+    async def _radio_checked(self, radio) -> bool:
+        try:
+            return bool(await radio.evaluate("(el) => !!el.checked"))
+        except Exception as e:
+            self._raise_if_closed(e)
+            return False
+
+    # One native click on the input itself. Instant, no scrolling, and the page sees a
+    # genuine change. Do NOT set `el.checked = true` first: the page's own tracking then
+    # thinks nothing changed and never reveals the next question (that was the "stuck
+    # after No trade-in" case).
+    _FAST_PICK_JS = "(el) => { el.click(); }"
+
+    _OPTION_READY_JS = """(sels) => {
+        for (const s of sels) {
+            const el = document.querySelector(s);
+            if (!el) continue;
+            const label = document.querySelector(`label[for="${el.id}"]`) || el.closest("label") || el.parentElement;
+            const shown = label && label.getClientRects().length > 0;
+            if (!el.disabled && shown) return true;
+        }
+        return false;
+    }"""
+
+    async def _option_ready(self, css_list, timeout: int) -> bool:
+        """True once an option is on screen AND enabled. Apple can have the input in the
+        page (hidden or disabled) before the question is really available, so merely
+        being in the page is not enough to click it."""
+        try:
+            await self.page.wait_for_function(self._OPTION_READY_JS, arg=list(css_list), timeout=timeout)
+            return True
+        except Exception as e:
+            self._raise_if_closed(e)
+            return False
+
+    async def _option_state(self, radio) -> str:
+        try:
+            return await radio.evaluate(
+                """(el) => {
+                    const label = document.querySelector(`label[for="${el.id}"]`) || el.closest("label");
+                    return JSON.stringify({id: el.id, disabled: el.disabled, checked: el.checked,
+                        labelShown: !!(label && label.getClientRects().length),
+                        html: el.outerHTML.slice(0, 200),
+                        context: (el.closest("fieldset, section, div") || el).innerText.slice(0, 120)});
+                }""")
+        except Exception as e:
+            self._raise_if_closed(e)
+            return "unavailable"
+
+    async def _select_radio(self, name: str, css_list, text_rx: str):
+        """Select a radio option, quickly.
+
+        Normally one click is enough and it returns the moment the box is checked.
+        Slower fallbacks (a real label click, then the label's visible text) run
+        only if that first click did not stick. Raises if nothing works, so a wrong
+        option is never carried into the order.
+        """
+        await self._wait_any(", ".join(css_list), 10000, state="attached")
+        if not await self._option_ready(css_list, 6000):
+            logger.warning(f"   {name}: option is in the page but not enabled/visible yet; trying anyway")
+
+        # Use the first selector that really exists (the exact one, not a broad match)
+        radio = None
+        for css in css_list:
+            loc = self.page.locator(css)
+            if await loc.count():
+                radio = loc.first
+                break
+        if radio is None:
+            raise Exception(f"Could not find the '{name}' option on the page")
+
+        if await self._radio_checked(radio):
+            logger.info(f"   ✅ {name} selected")
+            return
+
+        # 1) the original fast click
+        try:
+            await radio.evaluate(self._FAST_PICK_JS)
+        except Exception as e:
+            self._raise_if_closed(e)
+        if await self._wait_checked(radio, 1500):
+            logger.info(f"   ✅ {name} selected")
+            return
+
+        # 2) a real click on the visible label
+        try:
+            rid = await radio.get_attribute("id")
+            label = (self.page.locator(f'label[for="{rid}"]').first if rid
+                     else radio.locator("xpath=ancestor::label[1]"))
+            await label.click(timeout=2500)
+        except Exception as e:
+            self._raise_if_closed(e)
+        if await self._wait_checked(radio, 1000):
+            logger.info(f"   ✅ {name} selected (label click)")
+            return
+
+        # 3) the label found by its visible text
+        try:
+            import re as _re
+            await self.page.get_by_text(_re.compile(text_rx, _re.I)).first.click(timeout=2000)
+        except Exception as e:
+            self._raise_if_closed(e)
+        if await self._wait_checked(radio, 1000):
+            logger.info(f"   ✅ {name} selected (text click)")
+            return
+
+        # 4) last resort, the older forced pick: tick the box and fire the events
+        try:
+            await radio.evaluate(
+                """(el) => { el.checked = true;
+                    el.dispatchEvent(new Event('input', {bubbles: true}));
+                    el.dispatchEvent(new Event('change', {bubbles: true}));
+                    el.dispatchEvent(new Event('click', {bubbles: true})); }""")
+        except Exception as e:
+            self._raise_if_closed(e)
+        if await self._wait_checked(radio, 800):
+            logger.warning(f"   ⚠ {name} selected by forcing the box (page may not have registered it)")
+            return
+
+        raise Exception(f"Could not select '{name}' - the option did not stay selected | {await self._option_state(radio)}")
+
     async def _step_select_tradein(self):
         logger.info("\n📍 STEP 4: Select Trade-In Option")
         self._ensure_alive("step 4")
 
         tradein_option = self.config.options.trade_in.value
         logger.info(f"   Trade-in option requested: {tradein_option}")
-
-        # Click as soon as the trade-in question is on the page
-        await self._wait_any(
-            'input[data-autom="choose-noTradeIn"], input[data-autom="choose-tradeIn"]',
-            10000,
-            state="attached",
-        )
-
-        try:
-            clicked = await self.page.evaluate(
-                """
-                (optionCode) => {
-                    const input = document.querySelector(`input[data-autom="${optionCode}"]`)
-                               || document.querySelector("input[data-autom='choose-noTradeIn']")
-                               || document.querySelector("input#noTradeIn")
-                               || document.querySelector("input[value='noTradeIn']")
-                               || document.querySelector("input[value='choose-noTradeIn']")
-                               || document.querySelector("input[data-autom='no-tradein']")
-                               || document.querySelector("input[value='no-tradein']");
-
-                    if (input) {
-                        const targetLabel = document.querySelector(`label[for="${input.id}"]`)
-                                         || input.closest("label")
-                                         || input.closest(".form-selector")
-                                         || input.nextElementSibling;
-
-                        if (targetLabel) {
-                            targetLabel.click();
-                            input.checked = true;
-                            input.dispatchEvent(new Event('change', { bubbles: true }));
-                            input.dispatchEvent(new Event('click', { bubbles: true }));
-                            return true;
-                        }
-                    }
-
-                    const labels = Array.from(document.querySelectorAll("label, span, div.form-selector-label"));
-                    const noTradeInLabel = labels.find(el => {
-                        const txt = (el.textContent || "").toLowerCase();
-                        return txt.includes("no trade-in") || txt.includes("no trade in") || txt.includes("不回收") || txt.includes("沒有舊換新");
-                    });
-
-                    if (noTradeInLabel) {
-                        noTradeInLabel.click();
-                        return true;
-                    }
-
-                    return false;
-                }
-                """,
-                tradein_option,
-            )
-
-            if clicked:
-                logger.info(
-                    f"✅ 'No Trade-In' option selected via visual element click: {tradein_option}"
-                )
-                self.order_result["tradein_selected"] = tradein_option
-                await self._wait_checked(
-                    self.page.locator(f'input[data-autom="{tradein_option}"]').first, 3000
-                )
-                return
-        except Exception as e:
-            self._raise_if_closed(e)
-            logger.warning(f"⚠️ Primary JS label click for Trade-In failed: {e}")
-
-        tradein_selector = OptionSelectors.build_tradein_selector(tradein_option)
-        result = await self.finder.find_and_click(
-            xpath=tradein_selector.xpath,
-            regex_pattern=tradein_selector.regex_pattern,
-            description=f"Trade-in: {tradein_option}",
-            delay_after_click=FAST,
-        )
-
-        if not result.found:
-            logger.warning("⚠️ Could not locate Trade-In selector, continuing...")
-
-        logger.info(f"✅ Trade-in step processed: {tradein_option}")
+        css = [f'input[data-autom="{tradein_option}"]'] + self.TRADEIN_NO_CSS
+        await self._select_radio("No trade-in", css, self.TRADEIN_NO_TEXT)
         self.order_result["tradein_selected"] = tradein_option
 
     # ------------------------------------------------------------------
     # Step 5: AppleCare
     # ------------------------------------------------------------------
+    async def _real_click_option(self, css_list) -> bool:
+        """A genuine mouse click on the option's label. Used to nudge the page when a
+        scripted click was ticked on screen but the page did not react to it."""
+        for css in css_list:
+            loc = self.page.locator(css)
+            if not await loc.count():
+                continue
+            radio = loc.first
+            try:
+                rid = await radio.get_attribute("id")
+                label = (self.page.locator(f'label[for="{rid}"]').first if rid
+                         else radio.locator("xpath=ancestor::label[1]"))
+                await label.click(timeout=2000)
+                return True
+            except Exception as e:
+                self._raise_if_closed(e)
+        return False
+
     async def _step_select_applecare(self):
         logger.info("\n📍 STEP 5: Select AppleCare Option")
         self._ensure_alive("step 5")
 
         applecare_option = self.config.options.applecare.value
         logger.info(f"   AppleCare option requested: {applecare_option}")
+        css = [f'input[data-autom="{applecare_option}"]'] + self.APPLECARE_NO_CSS
+        union = ", ".join(css)
 
-        # AppleCare appears after the trade-in answer; act the moment it is there
-        await self._wait_any(
-            f'input[data-autom="{applecare_option}"]', 10000, state="attached"
-        )
+        # The AppleCare question appears only after the page registers the trade-in
+        # answer. If it does not show up quickly, recover step by step.
+        tradein_css = [f'input[data-autom="{self.config.options.trade_in.value}"]'] + self.TRADEIN_NO_CSS
+        if not await self._option_ready(css, 2500):
+            logger.warning("   AppleCare options not available yet; clicking 'No trade-in' again")
+            await self._real_click_option(tradein_css)
+            if not await self._option_ready(css, 2000):
+                # The box is ticked but the page never noticed (clicking an already-ticked
+                # radio does nothing). Pick the other trade-in answer, then "No" again, so
+                # the page sees a real change.
+                logger.warning("   Still nothing; toggling the trade-in answer so the page registers it")
+                await self._real_click_option(['input[data-autom="choose-tradeIn"]', 'input#tradeIn',
+                                               'input[id*="tradeIn" i]:not([id*="no" i])'])
+                await self.page.wait_for_timeout(300)
+                await self._real_click_option(tradein_css)
+                if not await self._option_ready(css, 5000):
+                    await self._wait_spinners(3000)
+                    if not await self._option_ready(css, 5000):
+                        raise Exception("AppleCare options never became available after selecting No trade-in")
 
-        try:
-            clicked = await self.page.evaluate(
-                """
-                (optionCode) => {
-                    const input = document.querySelector(`input[data-autom="${optionCode}"]`)
-                               || document.querySelector("input[data-autom='noapplecare']")
-                               || document.querySelector("input[value='noapplecare']")
-                               || document.querySelector("input[id*='noapplecare']")
-                               || document.querySelector("input[id*='applecare_no']");
-
-                    if (input) {
-                        const targetLabel = document.querySelector(`label[for="${input.id}"]`)
-                                         || input.closest("label")
-                                         || input.closest(".form-selector")
-                                         || input.nextElementSibling;
-
-                        if (targetLabel) {
-                            targetLabel.scrollIntoView({ block: 'center' });
-                            targetLabel.click();
-                            input.checked = true;
-                            input.dispatchEvent(new Event('change', { bubbles: true }));
-                            input.dispatchEvent(new Event('click', { bubbles: true }));
-                            return true;
-                        }
-                    }
-
-                    const labels = Array.from(document.querySelectorAll("label, .form-selector-label, .form-label, span"));
-                    const noCoverageLabel = labels.find(el => {
-                        const txt = (el.textContent || "").toLowerCase();
-                        return (
-                            txt.includes("no applecare coverage") ||
-                            txt.includes("no applecare") ||
-                            txt.includes("沒有 applecare") ||
-                            txt.includes("不加入 applecare") ||
-                            txt.includes("不加入")
-                        );
-                    });
-
-                    if (noCoverageLabel) {
-                        const clickable = noCoverageLabel.closest("label") || noCoverageLabel.closest(".form-selector") || noCoverageLabel;
-                        clickable.scrollIntoView({ block: 'center' });
-                        clickable.click();
-                        return true;
-                    }
-
-                    return false;
-                }
-                """,
-                applecare_option,
-            )
-
-            if clicked:
-                logger.info("✅ 'No AppleCare coverage' selected via visual element click")
-                self.order_result["applecare_selected"] = applecare_option
-                await self._wait_checked(
-                    self.page.locator(f'input[data-autom="{applecare_option}"]').first, 3000
-                )
-                return
-        except Exception as e:
-            self._raise_if_closed(e)
-            logger.warning(f"⚠️ Primary JS label click for AppleCare failed: {e}")
-
-        applecare_selector = OptionSelectors.build_applecare_selector(applecare_option)
-        result = await self.finder.find_and_click(
-            xpath=applecare_selector.xpath,
-            regex_pattern=applecare_selector.regex_pattern,
-            description=f"AppleCare: {applecare_option}",
-            delay_after_click=FAST,
-        )
-
-        if not result.found:
-            logger.warning("⚠️ Could not locate AppleCare selector, continuing...")
-
-        logger.info(f"✅ AppleCare step completed: {applecare_option}")
+        await self._select_radio("No AppleCare", css, self.APPLECARE_NO_TEXT)
         self.order_result["applecare_selected"] = applecare_option
 
     # ------------------------------------------------------------------
@@ -719,6 +746,16 @@ class iPhoneAutomation:
     async def _step_purchase_button(self):
         logger.info("\n📍 STEP 6: Click Add to Bag Button")
         self._ensure_alive("step 6")
+
+        # The page can reset choices while it updates, so confirm both once more.
+        await self._select_radio(
+            "No trade-in",
+            [f'input[data-autom="{self.config.options.trade_in.value}"]'] + self.TRADEIN_NO_CSS,
+            self.TRADEIN_NO_TEXT)
+        await self._select_radio(
+            "No AppleCare",
+            [f'input[data-autom="{self.config.options.applecare.value}"]'] + self.APPLECARE_NO_CSS,
+            self.APPLECARE_NO_TEXT)
 
         # Make sure 'No AppleCare' is really checked
         try:
@@ -938,26 +975,29 @@ class iPhoneAutomation:
         self.order_result["quantity"] = qty
         self.order_result["items_in_bag"] = final_units
 
+    # ------------------------------------------------------------------
+    # Step 7: Proceed to Checkout (Bag -> Checkout)
+    # ------------------------------------------------------------------
     async def _step_proceed_checkout(self):
         logger.info("\n📍 STEP 7: Proceed to Checkout (Bag -> Checkout)")
         self._ensure_alive("step 7")
 
-        # Wait for whichever shows up first after Add to Bag: the Review Bag
-        # overlay button or the Check Out button itself.
-        await self._wait_any(f"{REVIEW_BAG_CSS}, {CHECKOUT_CSS}", 15000)
+        # 1. Quick check for 'Review Bag' overlay vs direct checkout availability
+        await self._wait_any(f"{REVIEW_BAG_CSS}, {CHECKOUT_CSS}", 10000)
 
         review_btn = self.page.locator(REVIEW_BAG_CSS).first
         try:
-            if await review_btn.is_visible():
-                await review_btn.click(force=True)
-                logger.info("   ✅ Clicked 'Review Bag' button")
-                await self._wait_any(CHECKOUT_CSS, 10000)
+            if await review_btn.is_visible(timeout=800):
+                await review_btn.click(force=True, no_wait_after=True)
+                logger.info("   ✅ Clicked 'Review Bag' overlay")
+                await self._wait_any(CHECKOUT_CSS, 8000)
         except Exception as e:
             self._raise_if_closed(e)
-            logger.debug(f"   Review bag overlay check skipped: {e}")
+            logger.debug(f"   Review bag check skipped/passed: {e}")
 
         await self._set_bag_quantity()
 
+        # 2. Execute Checkout Click with immediate JS dispatch fallback
         proceed_selector = ActionSelectors.build_proceed_selector()
         result = await self.finder.find_and_click(
             xpath=proceed_selector.xpath,
@@ -969,36 +1009,50 @@ class iPhoneAutomation:
         if result.found:
             logger.info("✅ 'Check Out' button clicked successfully via finder")
         else:
-            logger.info("   ⚠ Standard click failed, executing direct JS checkout dispatch...")
+            logger.info("   ⚡ Standard click bypassed, executing direct JS checkout dispatch...")
             clicked = await self.page.evaluate(
                 """() => {
-                    const btn = document.getElementById("shoppingCart.actions.navCheckoutOtherPayments")
-                             || document.getElementById("shoppingCart.actions.navCheckout")
-                             || document.getElementById("shoppingBag.actions.checkout")
-                             || document.querySelector('button[data-autom="checkout"]')
-                             || document.querySelector(".rs-bag-checkout-otheroptions button")
-                             || document.querySelector(".rs-bag-checkout-mainbutton button");
-                    if (btn) {
-                        btn.disabled = false;
-                        btn.scrollIntoView({ block: 'center' });
-                        btn.click();
-                        return true;
+                    const selectors = [
+                        "#shoppingCart\\\\.actions\\\\.navCheckoutOtherPayments",
+                        "#shoppingCart\\\\.actions\\\\.navCheckout",
+                        "#shoppingBag\\\\.actions\\\\.checkout",
+                        'button[data-autom="checkout"]',
+                        ".rs-bag-checkout-otheroptions button",
+                        ".rs-bag-checkout-mainbutton button"
+                    ];
+                    for (const s of selectors) {
+                        const btn = document.querySelector(s);
+                        if (btn) {
+                            btn.disabled = false;
+                            btn.scrollIntoView({ block: 'center' });
+                            btn.click();
+                            return true;
+                        }
                     }
                     return false;
                 }"""
             )
             if not clicked:
-                raise Exception("Failed to click standard 'Check Out' button")
-            logger.info("✅ 'Check Out' button clicked via JavaScript dispatch")
+                raise Exception("Failed to locate or click standard 'Check Out' button")
+            logger.info("✅ 'Check Out' button triggered via JS dispatch")
 
-        # Wait for the navigation to happen on its own; never force a goto
-        # while a click-initiated navigation may still be in flight.
+        # 3. FAST DOM RACE: Don't block on full URL navigation; proceed the millisecond
+        # Guest button, Sign-in, or Shipping DOM elements mount.
         try:
-            await self.page.wait_for_url("**/checkout**", timeout=20000)
-            logger.info(f"   Reached checkout: {self.page.url}")
+            done, _ = await asyncio.wait(
+                [
+                    asyncio.create_task(self.page.locator(GUEST_CSS).first.wait_for(state="visible", timeout=12000)),
+                    asyncio.create_task(
+                        self.page.locator(FIRST_NAME_CSS).first.wait_for(state="visible", timeout=12000)),
+                    asyncio.create_task(self.page.locator(DELIVERY_CSS).first.wait_for(state="visible", timeout=12000)),
+                ],
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if done:
+                logger.info("   ✅ Successfully transitioned to Checkout DOM state")
         except Exception as e:
             self._raise_if_closed(e)
-            logger.warning(f"   Still on {self.page.url} after checkout click")
+            logger.warning(f"   ⚠️ Transition check fallback: {self.page.url}")
 
         self.order_result["proceed_checkout"] = True
 
@@ -1009,23 +1063,24 @@ class iPhoneAutomation:
         logger.info("\n📍 STEP 8: Guest Checkout")
         self._ensure_alive("step 8")
 
-        # Wait for whichever appears first: guest button or the shipping step
-        appeared = await self._wait_any(
-            f"{GUEST_CSS}, {FIRST_NAME_CSS}, {FULFILLMENT_CSS}, {DELIVERY_CSS}", 20000
-        )
-        if appeared is None:
-            logger.warning("   Neither guest button nor checkout form appeared in 20s")
+        # Wait for either Guest Button OR direct Shipping Form elements
+        await self._wait_any(f"{GUEST_CSS}, {FIRST_NAME_CSS}, {FULFILLMENT_CSS}, {DELIVERY_CSS}", 15000)
 
         guest = self.page.locator(GUEST_CSS).first
         try:
-            if await guest.is_visible():
-                await guest.click(force=True)
-                logger.info("✅ Guest checkout clicked")
+            if await guest.is_visible(timeout=1000):
+                try:
+                    # Fast click without network-idle blocking
+                    await guest.click(force=True, no_wait_after=True, timeout=2000)
+                except Exception:
+                    # Direct JS trigger fallback if overlay intercepts standard click
+                    await guest.evaluate("el => el.click()")
+                logger.info("✅ Guest checkout clicked successfully")
             else:
-                logger.info("   No guest button shown; already on the delivery step")
+                logger.info("   No guest button shown; already on delivery/shipping step")
         except Exception as e:
             self._raise_if_closed(e)
-            logger.warning(f"   Guest click failed: {e}")
+            logger.warning(f"   Guest click skipped/failed: {e}")
 
         self.order_result["guest_checkout"] = True
 
@@ -1038,50 +1093,43 @@ class iPhoneAutomation:
 
         shipping = self.config.shipping_address
 
-        try:
-            await self.page.wait_for_url("**/checkout**", timeout=10000)
-        except Exception as e:
-            self._raise_if_closed(e)
-
+        # 1. Detect delivery mode / fulfillment setup
         delivery_btn = self.page.locator(DELIVERY_CSS).first
         ful_locator = self.page.locator(FULFILLMENT_CSS).first
         first_name_input = self.page.locator(FIRST_NAME_CSS).first
 
-        # Whichever stage of the delivery step is showing first
-        await self._wait_any(f"{DELIVERY_CSS}, {FULFILLMENT_CSS}, {FIRST_NAME_CSS}", 20000)
+        await self._wait_any(f"{DELIVERY_CSS}, {FULFILLMENT_CSS}, {FIRST_NAME_CSS}", 15000)
 
-        # Delivery method
+        # Click delivery option if displayed
         try:
-            if await delivery_btn.is_visible():
-                await delivery_btn.click()
+            if await delivery_btn.is_visible(timeout=1000):
+                await delivery_btn.click(force=True, no_wait_after=True)
                 logger.info("   ✅ Selected 'I’d like it delivered'")
-                await self._wait_any(f"{FULFILLMENT_CSS}, {FIRST_NAME_CSS}", 10000)
+                await self._wait_any(f"{FULFILLMENT_CSS}, {FIRST_NAME_CSS}", 8000)
         except Exception as e:
             self._raise_if_closed(e)
-            logger.debug(f"   Delivery method button check skipped: {e}")
 
-        # Fulfillment continue (only when the form is not already open)
+        # Click fulfillment continue button if form isn't actively exposed
         try:
-            if not await first_name_input.is_visible() and await ful_locator.is_visible():
-                await ful_locator.click()
+            if not await first_name_input.is_visible(timeout=800) and await ful_locator.is_visible(timeout=800):
+                await ful_locator.click(force=True, no_wait_after=True)
                 logger.info("   ✅ Clicked 'Continue to Shipping Address'")
         except Exception as e:
             self._raise_if_closed(e)
-            logger.debug(f"   Fulfillment continue button click skipped: {e}")
 
-        logger.info("   Waiting for shipping address form inputs to load...")
+        # 2. Ensure Shipping Input Form is ready
         try:
-            await first_name_input.wait_for(state="visible", timeout=15000)
+            await first_name_input.wait_for(state="visible", timeout=10000)
         except Exception as e:
             self._raise_if_closed(e)
-            logger.warning(
-                "   ⚠️ Form fields delayed, retrying fulfillment continue button click..."
-            )
-            if await ful_locator.is_visible():
-                await ful_locator.click()
-            await first_name_input.wait_for(state="visible", timeout=15000)
+            logger.warning("   ⚠️ Form fields delayed, retrying fulfillment button click...")
+            if await ful_locator.is_visible(timeout=1000):
+                await ful_locator.click(force=True, no_wait_after=True)
+            await first_name_input.wait_for(state="visible", timeout=10000)
 
-        logger.info("   Filling shipping address fields...")
+        logger.info("   ⚡ Filling shipping address fields...")
+
+        # Fast non-blocking field fills
         await first_name_input.fill(shipping.firstName)
         await self.page.locator('[data-autom="form-field-lastName"]').fill(shipping.lastName)
         await self.page.locator('[data-autom="form-field-street"]').fill(shipping.street)
@@ -1092,27 +1140,28 @@ class iPhoneAutomation:
         if shipping.isBusinessAddress:
             try:
                 biz_checkbox = self.page.locator(
-                    'label[for="checkout.shipping.addressSelector.newAddress.address.isBusinessAddress"] '
-                    ".form-checkbox-indicator"
+                    'label[for="checkout.shipping.addressSelector.newAddress.address.isBusinessAddress"] .form-checkbox-indicator'
                 )
-                if await self._visible(biz_checkbox, 3000):
-                    await biz_checkbox.click()
+                if await biz_checkbox.is_visible(timeout=1000):
+                    await biz_checkbox.click(force=True)
             except Exception as e:
                 self._raise_if_closed(e)
-                logger.debug(f"   Business address checkbox skipped: {e}")
 
+        # 3. Email field typing with reactive event trigger
         email_field = self.page.locator(
-            'fieldset.rs-shipping-addresscontact input[data-autom="form-field-emailAddress"]'
-        )
-        await email_field.wait_for(state="visible", timeout=7000)
-        await email_field.click()
-        # typed key by key so the page's reactive validation fires
-        await email_field.press_sequentially(shipping.email, delay=15)
+            'fieldset.rs-shipping-addresscontact input[data-autom="form-field-emailAddress"]')
+        await email_field.wait_for(state="visible", timeout=5000)
+        await email_field.click(force=True)
+        # Reduced keypress delay from 15ms to 5ms for maximum throughput while preserving reactive events
+        await email_field.press_sequentially(shipping.email, delay=5)
         await email_field.press("Tab")
 
+        # Mobile Phone Fill
         await self.page.locator('[data-autom="form-field-mobilePhone"]').fill(shipping.mobilePhone)
 
-        await self.page.locator('[data-autom="shipping-continue-button"]').click()
+        # Submit Shipping Address
+        continue_btn = self.page.locator('[data-autom="shipping-continue-button"]')
+        await continue_btn.click(force=True)
         logger.info("✅ Shipping address submitted successfully")
 
     # ------------------------------------------------------------------
@@ -1161,21 +1210,31 @@ class iPhoneAutomation:
         """Read the delivery estimate (and a tracking number, if one is shown) from the
         confirmation page. Best effort: it never fails the order."""
         try:
-            info = await self.page.evaluate(
-                r"""() => {
+            info = {}
+            js = r"""() => {
                     const txt = (document.body.innerText || '').replace(/\r/g, '');
                     const lines = txt.split('\n').map(l => l.trim()).filter(Boolean);
-                    const rx = /(deliver|delivery|arrives?|ships?|送達|到貨|送货|發貨|預計)/i;
-                    const out = [];
-                    lines.forEach((l, i) => {
-                        if (rx.test(l) && out.length < 4) {
-                            out.push(l + (lines[i + 1] && lines[i + 1].length < 80 && /\d/.test(lines[i + 1]) && l.length < 60 ? ' ' + lines[i + 1] : ''));
-                        }
-                    });
-                    const t = txt.match(/tracking[^\n]{0,20}?(?:number|no\.?|#)?\s*[:\-]?\s*([A-Z0-9]{8,})/i);
-                    return {delivery: out.join(' | ').slice(0, 300), tracking: t ? t[1] : ''};
+                    const kw = /(送貨日期|送货日期|送貨|送货|送達|送达|到貨|到货|到達|到达|預計|预计|發貨|发货|delivery|deliver|arrives?|arrival|expected|estimated|ships?)/i;
+                    const dateRx = /\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?|\d{4}年\d{1,2}月\d{1,2}日|\d{1,2}月\d{1,2}日|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+\d{1,2}\s+[A-Za-z]{3,9}(?:\s+\d{4})?|\d{1,2}\s+[A-Za-z]{3,9}(?:\s+\d{4})?/g;
+                    let delivery = '', fallback = '';
+                    for (let i = 0; i < lines.length && !delivery; i++) {
+                        if (!kw.test(lines[i])) continue;
+                        let cand = lines[i];
+                        if (!/\d/.test(cand) && lines[i + 1]) cand += ' ' + lines[i + 1];
+                        const dates = cand.match(dateRx);
+                        if (dates && dates.length >= 2) delivery = dates[0] + ' - ' + dates[1];
+                        else if (dates && dates.length === 1) delivery = dates[0];
+                        else if (!fallback) fallback = cand.slice(0, 120);
+                    }
+                    const t = txt.match(/tracking[^\n]{0,20}?(?:number|no\.?|#)?\s*[:\-]?\s*([A-Z0-9]{8,})/i)
+                           || txt.match(/(?:追蹤|物流|運單)[^\n]{0,10}[:：]\s*([A-Z0-9]{8,})/);
+                    return {delivery: delivery || fallback, tracking: t ? t[1] : ''};
                 }"""
-            )
+            for attempt in range(6):  # the date can load a moment after the order number
+                info = await self.page.evaluate(js)
+                if info.get("delivery"):
+                    break
+                await self.page.wait_for_timeout(1500)
             self.order_result["delivery_estimate"] = info.get("delivery", "")
             self.order_result["tracking_number"] = info.get("tracking", "")
             logger.info(f"   Delivery: {info.get('delivery') or 'not shown on the confirmation page'}")
